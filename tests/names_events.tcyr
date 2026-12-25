@@ -144,4 +144,4 @@ ghurni_engine_process_block(ke, kv);
 assert_eq(vec_get(GhEngine_knock_remaining(ke), 1), 0, "the envelope ran to completion");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

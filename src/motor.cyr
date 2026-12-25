@@ -59,8 +59,7 @@ fn ghurni_motortype_from_name(s) {
 # ================================================================
 # GhMotor. Accessor fields carry a mix of ints, f64 bit patterns, and heap
 # pointers (dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   motor_type(int) poles(int 2..24) sample_rate(f64) rpm(f64) load(f64)
 #   sample_position(int) dc_blocker(ptr GhDcBlocker)
 #   hum_synth(ptr naad AdditiveSynth) noise_gen(ptr naad NoiseGenerator)
@@ -203,10 +202,14 @@ fn ghurni_motor_process_block_naad(self, out) {
     var noise_level = ghurni_motor_noise_level(GhMotor_motor_type(self));
     var load_tilt = ghurni_load_tilt(GhMotor_load(self));
 
+    # The hum's whole block goes into `out` first (2.8.1; see gear.cyr), and each
+    # sample below starts from its own tone.
+    additive_fill_buffer(hum_synth, out);
+
     var n = vec_len(out);
     var i = 0;
     while (i < n) {
-        var hum = f64_mul(additive_next_sample(hum_synth), amp);
+        var hum = f64_mul(vec_get(out, i), amp);
         # ADR-007 load tilt: `amp` scales the tonal hum AND the broadband noise
         # equally, which is exactly why load never changed the spectrum. The
         # noise bed gets the tilt; the hum does not.

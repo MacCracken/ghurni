@@ -57,8 +57,7 @@ fn ghurni_inductiontype_from_name(s) {
 # ================================================================
 # GhForcedInduction. Accessor fields carry a mix of ints, f64 bit patterns, and
 # heap pointers (smoother / dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   induction_type(int) drive_ratio(f64, 0.5..10) spool_inertia(f64 sec)
 #   sample_rate(f64) rpm(f64) load(f64) bov_active(int 0/1)
 #   bov_remaining(int samples) sample_position(int)
@@ -200,8 +199,7 @@ fn ghurni_forced_induction_process_block(self, out) {
     var db = GhForcedInduction_dc_blocker(self);
     ghurni_dcblocker_process_buffer(db, out);
     var n = vec_len(out);
-    # Nothing INSIDE this module reads sample_position, but Cyrius has no visibility
-    # control, so the
+    # Nothing INSIDE this module reads sample_position, but the
     # #derive(accessors) pair is public API, and it returns a meaningful value: the
     # number of samples this synth has rendered. Deleting the write would make a
     # legitimate consumer read return 0 forever, and deleting the accessor would be a

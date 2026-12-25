@@ -42,7 +42,7 @@ var GH_EVENT_SHUTDOWN        = 7;   # shutdown sequence
 # ⚠ GearShift's two fields do not count the same way: `from` treats 0 as neutral,
 # so its gears start at 1, while `to` is 0-indexed, because the transmission hands
 # it to shift_to. tests/oracle_pins.tcyr pins the 0-indexed reading. Fixing this
-# changes valid audio, so it is scheduled for 2.8.0.
+# changes what every existing call means, so it waits for 3.0.0.
 #derive(accessors)
 struct GhEvent {
     kind: i64;

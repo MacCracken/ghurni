@@ -152,8 +152,7 @@ fn ghurni_enginetype_from_name(s) {
 # ================================================================
 # GhEngine. Accessor fields carry a mix of ints, f64 bit patterns, and heap
 # pointers (vecs / smoothers / dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   engine_type(int) cylinders(int 1..16) exhaust_resonance(f64 Hz)
 #   intake_resonance(f64 Hz) sample_rate(f64) rpm(f64) load(f64) prev_load(f64)
 #   sample_position(int) firing_offsets(vec<f64> deg) misfire_flags(vec<int 0/1>)
@@ -497,8 +496,8 @@ fn ghurni_engine_process_block_naad(self, out) {
     # Retune the intake body from its FIELD, mirroring what the exhaust retune above does
     # for the exhaust. Until 2.5.0 only the exhaust was retuned: intake_filter was
     # built once in _new from a constructor LOCAL, so GhEngine_set_intake_resonance
-    # wrote a field nothing ever read. Cyrius has no visibility control, so that
-    # accessor is public API -- a public parameter that provably did nothing
+    # wrote a field nothing ever read. Every derived accessor is public API, so
+    # that was a public parameter that provably did nothing
     # (measured: intake_resonance = 9999 Hz changed 0 of 4410 samples, while
     # exhaust_resonance changed 4410 of 4410). Same ADR-008 class as the five dead
     # events. Bit-identical by default: the field holds exactly the value the

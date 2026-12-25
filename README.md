@@ -58,7 +58,7 @@ fn main() {
 }
 
 var r = main();
-syscall(60, r);
+syscall(SYS_EXIT, r);
 ```
 
 Runnable programs live in [`docs/examples/`](docs/examples/):
@@ -81,12 +81,13 @@ pointer (success) or a negative `GH_ERR_*` code, distinguished by
 | `GH_ERR_COMPUTATION` (−3) | a computation produced an invalid result |
 
 `ghurni_err_name(code)` gives the diagnostic string. Always check
-`ghurni_is_err` on a constructor result before using it — passing a failed
-constructor's result to another function is rejected, not dereferenced.
+`ghurni_is_err` on a constructor result before using it. The mixer refuses a failed
+constructor's result, but a synth's own methods do not check their handle, so passing
+one there faults ([SECURITY.md](SECURITY.md#known-limitations)).
 
 ## Performance
 
-Measured by `cyrius bench` on the reference machine (see [`benches/ghurni.bcyr`](benches/ghurni.bcyr)); re-measure rather than trusting these numbers:
+Measured by `cyrius bench` on the reference machine at 2.7.2, with cyrius 6.7.18 (see [`benches/ghurni.bcyr`](benches/ghurni.bcyr)); re-measure rather than trusting these numbers. In paired runs, 2.8.1 on cyrius 6.7.24 takes 0.44 to 0.54 of the time 2.8.0 took on 6.7.18:
 
 | Path | Cost |
 |------|------|
@@ -97,7 +98,7 @@ Measured by `cyrius bench` on the reference machine (see [`benches/ghurni.bcyr`]
 | `ghurni_mixer_process_block` (4 channels × 512 samples) | ~0.99 ms |
 
 Synthesis is deterministic: identical parameters and call sequence give
-bit-identical output ([ADR-003](docs/architecture/adr-003-deterministic-synthesis.md)).
+bit-identical output from the same build ([ADR-003](docs/architecture/adr-003-deterministic-synthesis.md)).
 
 ## Dependencies
 
@@ -105,11 +106,11 @@ Resolved from `cyrius.cyml` by `cyrius deps` into `lib/`. All are pinned to the 
 
 | Dependency | Version | Role |
 |------------|---------|------|
-| [naad](https://github.com/MacCracken/naad) | 2.3.5 | audio synthesis primitives (oscillators, filters, noise, additive) |
-| [hisab](https://github.com/MacCracken/hisab) | 3.5.0 | math / geometry (referenced by naad's bundle) |
-| [goonj](https://github.com/MacCracken/goonj) | 2.3.2 | acoustics engine (referenced by naad's bundle) |
-| [sakshi](https://github.com/MacCracken/sakshi) | 2.5.10 | structured logging (a stdlib leaf of the toolchain since 2.8.0) |
-| cyrius toolchain | 6.7.18 | pinned in `[package].cyrius` |
+| [naad](https://github.com/MacCracken/naad) | 2.3.6 | audio synthesis primitives (oscillators, filters, noise, additive) |
+| [hisab](https://github.com/MacCracken/hisab) | 3.6.0 | math / geometry (referenced by naad's bundle) |
+| [goonj](https://github.com/MacCracken/goonj) | 2.4.0 | acoustics engine (referenced by naad's bundle) |
+| [sakshi](https://github.com/MacCracken/sakshi) | 2.7.1 | structured logging (a stdlib leaf of the toolchain since 2.8.0) |
+| cyrius toolchain | 6.7.24 | pinned in `[package].cyrius` |
 
 ## Consumers
 
@@ -129,4 +130,4 @@ Resolved from `cyrius.cyml` by `cyrius deps` into `lib/`. All are pinned to the 
 
 ## License
 
-GPL-3.0-only
+GPL-3.0-only. See [LICENSE](LICENSE).

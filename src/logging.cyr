@@ -7,8 +7,8 @@
 # thin wrappers take a NUL-terminated cstring and forward (ptr, len) to sakshi.
 # They are called for their side effect (not #must_use); each returns 0.
 #
-# Requires the sakshi bundle (resolved from cyrius.cyml [deps.sakshi]) + strlen
-# (stdlib). The module file has no `include` lines.
+# Requires the sakshi bundle (a stdlib leaf of the toolchain) + strlen (stdlib).
+# The module file has no `include` lines.
 #
 # Mapping from the Rust oracle's tracing calls:
 #   dsp.rs  tracing::warn!("invalid sample rate")   -> ghurni_log_warn

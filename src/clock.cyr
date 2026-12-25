@@ -58,8 +58,7 @@ fn ghurni_clocktype_from_name(s) {
 # ================================================================
 # GhClock. Accessor fields carry a mix of ints, f64 bit patterns, and heap
 # pointers (dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   clock_type(int) tick_rate(f64 ticks/sec) sample_rate(f64)
 #   sample_position(int) dc_blocker(ptr GhDcBlocker)
 #   noise_gen(ptr naad NoiseGenerator) body_filter(ptr naad BiquadFilter)

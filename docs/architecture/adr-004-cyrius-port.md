@@ -35,24 +35,28 @@ siblings (naad, prani). Bump to **2.0.0** on full parity.
    *behaviour* (finite output, non-zero energy, energy ordering, frequency
    math) rather than exact samples, so parity is preserved without bit-exactness.
 
-3. **Integer error codes.** Cyrius has no `Result<T, String>`; the `GhurniError`
+3. **Integer error codes**, not the stdlib's `Result`; the `GhurniError`
    enum becomes negative `GH_ERR_*` codes. Fallible functions return a heap
    pointer (success) or a negative code (failure), distinguished by
    `ghurni_is_err`. naad's own constructors follow the same convention, so a
    failed `filter_biquad_new` is caught and mapped to `GH_ERR_SYNTHESIS_FAILED`
    (ports the Rust `.map_err(GhurniError::SynthesisFailed)`).
 
-4. **Tag dispatch, not trait objects.** Cyrius has no vtables or dynamic dispatch
+4. **Tag dispatch, not trait objects.** Cyrius had no vtables or dynamic dispatch
    (Cyrius ADR-004: method dispatch is convention-based and compile-time). The
    Rust `Box<dyn Synthesizer>` (mixer channels + the heterogeneous dispatch test)
    is replaced by a `(GH_KIND_*, pointer)` pair and a hand-written tag-dispatch
    switch (`ghurni_synth_process_block` / `_set_rpm` in `mixer.cyr`). This is the
    explicit equivalent of the trait's vtable.
 
+   *Since then:* the switch became one table in 2.8.0, and cyrius 6.7.8 added checked
+   trait objects (`dyn`). The pair stays: it is the mixer's public API.
+
 5. **Serde parity where it is meaningful.** Public enums map to `GH_<ENUM>_*`
    integers with `name`/`from_name` helpers that use serde's externally-tagged
    variant names — so the enum roundtrip tests port directly. POD structs
-   (DcBlocker, SmoothedParam, MechanicalEvent) get `#derive(Serialize)`. Deep
+   (DcBlocker, SmoothedParam, MechanicalEvent) get `#derive(Serialize)` (hand-written
+   codecs since 2.7.2). Deep
    serialization of the synth structs is **dropped** — they hold opaque naad
    backend pointers, which cannot be serialized and would have to be rebuilt on
    load regardless.
@@ -72,8 +76,8 @@ siblings (naad, prani). Bump to **2.0.0** on full parity.
 
 ## Notes for future edits
 
-- **Never put an inline `#` comment inside a `struct { }` body** — the parser
-  breaks. Document fields in a comment block above the struct.
+- Document fields in a comment block above the struct. (An inline `#` comment inside a
+  `struct { }` body broke the parser when the port was written. It parses today.)
 - All ghurni symbols are `ghurni_` / `GHURNI_` / `Gh`-prefixed so the distlib
   bundle coexists with naad's flat namespace.
 - The correctness bar is now `tests/` (goldens + oracle_pins + spectral), not the

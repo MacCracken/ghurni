@@ -2,11 +2,11 @@
 # Ports rust-old/src/mixer.rs (MixerChannel + MechanicalMixer). Combines several
 # synths into one output with independent gain / pan / mute per channel.
 #
-# The Rust mixer stored `Box<dyn Synthesizer>` per channel. Cyrius has no trait
+# The Rust mixer stored `Box<dyn Synthesizer>` per channel. The port has no trait
 # objects (ADR-004), so each channel carries a (GH_KIND_* tag, synth pointer)
-# pair and the tag-dispatch helpers below (ghurni_synth_process_block /
-# ghurni_synth_set_rpm) switch on the tag to call the concrete synth method.
-# This is the hand-written equivalent of the trait's vtable.
+# pair, and the dispatchers below (ghurni_synth_process_block, _set_rpm, _rpm and
+# _sample_rate) call the concrete synth's method through one table keyed by the
+# tag. This is the hand-written equivalent of the trait's vtable.
 #
 # Requires (from the build/test unit): traits.cyr (GH_KIND_*), every synth
 # module (their process_block / set_rpm), math (f64_*, F64_PI_2) + stdlib
@@ -277,7 +277,7 @@ fn ghurni_mixer_channel_scratch(ch, len) {
     if ((ch < GHURNI_MIN_VALID_PTR) || (len < 0)) { return GH_ERR_INVALID_PARAMETER; }
     var v = GhMixerChannel_scratch(ch);
     if (v == 0) {
-        v = vec_new();
+        v = ghurni_zeros(len);   # sized once (2.8.1); a longer block later grows it
         GhMixerChannel_set_scratch(ch, v);
     }
     vec_truncate(v, len);

@@ -8,7 +8,7 @@ The order below is the dependency order declared in `cyrius.cyml [lib].modules`.
 
 ```
 ghurni/
-├── src/                       19 modules, ~4,110 lines
+├── src/                       19 modules, ~4,900 lines
 │   │  -- L0 foundations (no internal deps beyond each other, in this order)
 │   ├── error.cyr              GH_ERR_* codes, f64 sentinels, ghurni_fmod, ghurni_vec_copy
 │   ├── logging.cyr            sakshi-backed structured logging (replaces `tracing`)
@@ -68,11 +68,12 @@ which described the dual-path design, is superseded.
 
 ## Dispatch Without Trait Objects
 
-Cyrius has no vtables and no dynamic dispatch, so Rust's
+Cyrius had no trait objects when the port was made, so Rust's
 `Box<dyn Synthesizer>` is replaced by a `(GH_KIND_*, pointer)` pair plus a
 hand-written table in `mixer.cyr`: one row per kind, holding its `process_block`,
 `set_rpm`, `rpm` and `sample_rate`. It is the explicit equivalent of the trait's
-vtable. The four dispatchers `ghurni_synth_process_block`, `_set_rpm`, `_rpm` and
+vtable. (cyrius 6.7.8 added checked trait objects. The pair stays, because it is the
+mixer's public API.) The four dispatchers `ghurni_synth_process_block`, `_set_rpm`, `_rpm` and
 `_sample_rate` each look up a row and call through it; until 2.8.0 each carried its
 own ten-arm switch. `ghurni_mixer_add_channel` and the dispatchers check the tag
 against the table and range-check the pointer, so a channel can never hold an
@@ -102,7 +103,7 @@ set_load(load) ┤
 
 - **f64 everywhere.** naad and hisab are f64-only, so the Rust f32 widens. This is a precision improvement, but it is a real behavioural difference in a few places — see the divergence list in [state.md](../development/state.md).
 - **High-precision float constants are stored as IEEE-754 bit patterns**, not decimal literals (`GHURNI_EPSILON`, `GHURNI_DB_SCALE`). `dist/ghurni.cyr` is compiled by the *consumer's* toolchain, and cyrius ≤ 6.5.27 miscompiled long decimal literals.
-- **Signed i64 is the only integer type.** Where the oracle typed a parameter `usize`, `u32` or an enum, a bad value was unrepresentable in Rust and the Rust body validated nothing — so the port must add the bound Rust got from its type system. Where Rust's `as` casts saturate, `f64_to` overflows to `INT64_MIN`, so no `f64_to` result is ever used directly as a loop bound.
+- **Signed i64 is the only integer type.** Where the oracle typed a parameter `usize`, `u32` or an enum, a bad value was unrepresentable in Rust and the Rust body validated nothing — so the port must add the bound Rust got from its type system. An over-range `f64_to` was `INT64_MIN` before cyrius 6.6.8 and saturates like Rust's `as` since, so no `f64_to` result is ever used directly as a loop bound: either value walks past a one-sided check.
 
 ## AGNOS Ecosystem
 

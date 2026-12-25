@@ -80,4 +80,4 @@ assert_eq(ghurni_is_finite(GhForcedInduction_drive_ratio(f2)), 1, "drive_ratio")
 assert_eq(ghurni_is_finite(GhForcedInduction_spool_inertia(f2)), 1, "spool_inertia");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

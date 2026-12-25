@@ -169,4 +169,4 @@ assert_eq(audio_all_finite(ghurni_transmission_synthesize(ghurni_preset_manual_5
   "5-speed valid");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

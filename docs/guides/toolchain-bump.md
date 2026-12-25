@@ -12,7 +12,7 @@ git -C ../naad tag --sort=-v:refname | head
 ```
 
 ```bash
-git -C ../naad show 2.3.5:cyrius.cyml | grep -E '^cyrius|^tag'
+git -C ../naad show 2.3.6:cyrius.cyml | grep -E '^cyrius|^tag'
 ```
 
 Read the tags in the sibling clone, not `~/.cyrius/deps`, which holds only tags
@@ -25,7 +25,7 @@ a stale clone shows an old newest tag.
 
 Then read naad's changelog from the current tag to the new one. Look for **new
 failure returns** in anything ghurni calls: naad 2.3.2 made `delay_line_new` fallible,
-and ghurni held it unchecked until 2.7.1.
+and ghurni held it unchecked until 2.7.1; naad 2.3.4 did the same to `noise_new`.
 
 Do not reuse naad's review of language changes. It rests on what naad's source does
 not contain, and ghurni uses float literals and type annotations that naad does not.
@@ -61,12 +61,12 @@ notes a file outside the declared footprint, remove it and run `cyrius deps --lo
 
 Traps:
 
-- `cyrius lib sync --help` does not print help. It runs the sync.
-- `cyrius build --no-deps` also skips the stdlib prelude, so it fails with undefined
-  `F64_ONE` and proves nothing.
-- A plain `cyrius build` re-vendors `lib/`, so a patched `lib/` file in a scratch tree
-  is silently restored. To test one, move `cyrius.cyml` aside and include the stdlib
-  explicitly.
+- `cyrius build` re-vendors `lib/` before it compiles, so a patched `lib/` file in a
+  scratch tree is silently restored. To test one, put the patched copy in `src/`, point
+  the includes at it, and check that the binary differs.
+- Plain `cyrius` runs the compiler the manifest pins. An older version's `bin/` on
+  `PATH` does not: it still runs the active compiler, so a baseline made that way is
+  not one.
 
 ## 3. Prove what moved
 
@@ -74,6 +74,12 @@ Green goldens do not mean bit-identical, because they truncate to 1e-6. Render t
 same cases on both toolchains and compare raw f64 bits, and put that number in the
 changelog. The golden rule still decides the version: if a golden moves, it is not a
 patch.
+
+Do it on aarch64 as well, under `qemu-aarch64`, with a build made by
+`cyrius build --aarch64`, and at many sample rates: a coefficient that comes from
+`f64_exp` moves at some rates and not at others. At 2.8.1 x86_64 did not move at all. On
+aarch64 every engine moved in its last digits at 8,000, 11,025, 12,000 and 32,000 Hz, and
+at none of the other 17 rates tried.
 
 Run every gate in `.github/workflows/ci.yml`, not only `cyrius test`. At 2.6.2 the
 tests were green while `cyrius audit` exited 1.
@@ -86,10 +92,11 @@ Numbers taken inside `cyrius audit` are not comparable.
 `dist/ghurni.cyr` is compiled by the **consumer's** toolchain. Measure two things
 separately:
 
-- **The bundle on the oldest consumer pin.** Copy the consumer to a scratch directory,
-  point its `[deps.ghurni]` at `path = "<this checkout>"`, run `cyrius deps --relock`
-  there, and run its tests. Run the control first, on the tag it pins, or a failure
-  proves nothing.
+- **The bundle on the oldest consumer pin.** Copy the consumer to a scratch directory
+  and run its tests there first, on the tag it pins, or a failure proves nothing. Then
+  add `path = "<this checkout>"` under its `[deps.ghurni]` tag and run them again with
+  `CYRIUS_LOCAL=1`, without which the path is ignored (cyrius 6.7.6). The local copy
+  lands in `build/local-deps/lib/`: check the version in its header.
 - **The floor of the full set.** In scratch copies of this tree, set the pin to each
   candidate, then remove the lock, sync, resolve and build. Report the lowest that
   builds and runs.

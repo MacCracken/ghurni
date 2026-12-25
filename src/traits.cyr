@@ -3,16 +3,15 @@
 # Rust had `trait Synthesizer { process_block(&mut [f32]); set_rpm(f32);
 # rpm() -> f32; sample_rate() -> f32 }` and used `Box<dyn Synthesizer>` trait
 # objects (the mixer's channels, and the `test_synthesizer_trait_dispatch`
-# heterogeneous vector). Cyrius has no vtables and no dynamic dispatch (ADR-004:
-# method dispatch is convention-based `Struct_method`, resolved at compile time;
-# trait objects "remain a library pattern, not compiler-native").
+# heterogeneous vector). Cyrius had no trait objects when the port was made
+# (ADR-004); it has checked ones, `dyn`, since 6.7.8. The (kind, pointer) pair stays:
+# it is the mixer's public API, and consumers pass one.
 #
-# The port replaces the trait object with a (kind, pointer) pair: each synth
-# instance is tagged with its GH_KIND_* discriminant, and four small dispatchers
-# (ghurni_synth_process_block, _set_rpm, _rpm and _sample_rate, defined in mixer.cyr
-# where the heterogeneity actually lives) switch on the tag to call the concrete
-# synth's method. These constants are the shared vocabulary between the synth
-# modules, the mixer, and consumers building heterogeneous synth collections.
+# Each synth instance is tagged with its GH_KIND_* discriminant, and four small
+# dispatchers (ghurni_synth_process_block, _set_rpm, _rpm and _sample_rate, defined in
+# mixer.cyr where the heterogeneity actually lives) look the tag up in a table and call
+# the concrete synth's method. These constants are the shared vocabulary between the
+# synth modules, the mixer, and consumers building heterogeneous synth collections.
 #
 # The module has no `include` lines and no internal deps.
 

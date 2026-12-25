@@ -23,6 +23,7 @@ The AGNOS ecosystem has multiple audio crates. Clear boundaries prevent overlap 
 - ghurni does NOT implement Doppler, reverb, or spatialization
 - ghurni exposes each synth as a `(GH_KIND_*, pointer)` pair plus the tag-dispatch
   helpers `ghurni_synth_process_block` / `ghurni_synth_set_rpm`, which is what an
-  external mixer integrates against. (The Rust 1.x `Synthesizer` trait has no
-  Cyrius equivalent — Cyrius has no trait objects. See [ADR-004](adr-004-cyrius-port.md).)
+  external mixer integrates against. (The pair stands in for the Rust 1.x
+  `Synthesizer` trait: cyrius had no trait objects when the port was made. See
+  [ADR-004](adr-004-cyrius-port.md).)
 - MechanicalMixer is a convenience; production mixing belongs in dhvani

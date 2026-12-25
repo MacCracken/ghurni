@@ -12,7 +12,7 @@ include "lib/goonj.cyr"
 include "lib/naad.cyr"
 include "dist/ghurni.cyr"
 
-fn ex_puts(s) { syscall(1, 1, s, strlen(s)); return 0; }
+fn ex_puts(s) { syscall(SYS_WRITE, STDOUT, s, strlen(s)); return 0; }
 
 fn ex_peak(v) {
     var n = vec_len(v);
@@ -71,4 +71,4 @@ fn main() {
 }
 
 var r = main();
-syscall(60, r);
+syscall(SYS_EXIT, r);

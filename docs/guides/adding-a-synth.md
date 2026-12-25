@@ -1,14 +1,13 @@
 # Adding a synth
 
-A new synth touches more of the tree than it looks, because Cyrius has no trait
-objects (ADR-004) and each test suite lists its own includes. Miss one and the synth
-usually still compiles, then fails somewhere quieter.
+A new synth touches more of the tree than it looks, because dispatch goes by a
+`GH_KIND_*` tag, not a trait object (ADR-004), and each test suite lists its own
+includes. Miss one and the synth usually still compiles, then fails somewhere quieter.
 
 ## The module
 
-1. **`src/<synth>.cyr`.** A `Gh<Name>` struct with `#derive(accessors)`. Document the
-   fields in a comment above it, because an inline `#` inside a struct body breaks the
-   parser. Provide `ghurni_<synth>_new`, `_set_rpm`, `_process_block`, `_synthesize`,
+1. **`src/<synth>.cyr`.** A `Gh<Name>` struct with `#derive(accessors)`, its fields
+   documented in a comment above it, as in every module here. Provide `ghurni_<synth>_new`, `_set_rpm`, `_process_block`, `_synthesize`,
    `_rpm` and `_sample_rate`.
 2. **Constructor.** Call `ghurni_validate_sample_rate` first and return its code.
    Range-check every enum id on both sides, because `i64` cannot make a bad value
@@ -20,6 +19,8 @@ usually still compiles, then fails somewhere quieter.
    end of that range. For belt tension and pan it is not.
 5. **`_process_block`.** Open with the `out < GHURNI_MIN_VALID_PTR` check. Allocate
    nothing: the allocator never frees, so a per-block allocation is a permanent leak.
+   A tone whose pitch holds for the block goes into `out` first, through
+   `additive_fill_buffer`, and the sample loop reads it from there, as `gear.cyr` does.
    End with `ghurni_dcblocker_process_buffer`.
 6. **`_synthesize`.** Call `ghurni_sample_count` before touching any state, then
    `ghurni_zeros(n)` for the output.

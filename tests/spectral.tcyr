@@ -547,4 +547,4 @@ assert_f_gt(f64_div(dm_on, dm_off), 1.6,
   "the pipe BOOMS at 2300 rpm (firing harmonic 3 on the 230 Hz mode) -- and deeper than a bandpass can");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

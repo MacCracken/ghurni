@@ -25,8 +25,7 @@
 # ================================================================
 # GhTurbine. Accessor fields carry ints, f64 bit patterns, and heap pointers
 # (dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   blades(int 2..64) duct_resonance(f64 Hz) sample_rate(f64) rpm(f64)
 #   sample_position(int) dc_blocker(ptr GhDcBlocker)
 #   blade_synth(ptr naad AdditiveSynth) duct_osc(ptr naad Oscillator, 0 if none)
@@ -161,10 +160,14 @@ fn ghurni_turbine_process_block_naad(self, out) {
     var lfo_freq = f64_clamp(bpf, 0.01, nyquist);
     modulation_lfo_set_frequency(whoosh_lfo, lfo_freq);
 
+    # The blade tone's whole block goes into `out` first (2.8.1; see gear.cyr), and
+    # each sample below starts from its own tone.
+    additive_fill_buffer(blade_synth, out);
+
     var n = vec_len(out);
     var i = 0;
     while (i < n) {
-        var tone = additive_next_sample(blade_synth);
+        var tone = vec_get(out, i);
         var whoosh_mod = f64_add(0.5, f64_mul(0.5, modulation_lfo_next_value(whoosh_lfo)));
         var whoosh = f64_mul(f64_mul(noise_next_sample(noise), whoosh_mod), 0.2);
         var duct = 0;

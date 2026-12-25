@@ -126,4 +126,4 @@ ghurni_engine_trigger_event(ee, ghurni_event_rev_limiter_hit());
 assert_eq(GhEngine_rev_limit_remaining(ee), 15434, "REV_LIMITER arms 0.35 s (0.35 is inexact, truncates)");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

@@ -15,7 +15,7 @@ kiran (game engine), joshua (game manager), dhvani (audio engine), and any AGNOS
 
 ## Dependencies
 
-- **naad** — audio synthesis primitives (oscillators, filters, envelopes, noise). Consumed from the `dist/naad.cyr` bundle via `cyrius.cyml [deps.naad]`; transitively pulls hisab / goonj / sakshi (all declared explicitly so the bundle's symbols resolve).
+- **naad** — audio synthesis primitives (oscillators, filters, envelopes, noise). Consumed from the `dist/naad.cyr` bundle via `cyrius.cyml [deps.naad]`; transitively pulls hisab and goonj, both declared explicitly so the bundle's symbols resolve. sakshi is a stdlib leaf of the toolchain.
 
 ## Quick Start
 
@@ -49,7 +49,7 @@ cyrius distlib                           # rebuild dist/ghurni.cyr from [lib].mo
 - RPM is the fundamental parameter — everything derives from rotational speed.
 - Every public enum maps to `GH_<ENUM>_*` integer constants + `ghurni_<enum>_name`/`_from_name` (serde parity).
 - `#must_use` on pure functions; `#inline` on hot-path sample processing. The compiler
-  ignores `#inline` on a body over 32 tokens or with more than 2 parameters, and warns.
+  ignores `#inline` on a body over 64 tokens or with more than 6 parameters, and warns.
 - Zero panics in library code; fallible fns return a negative `GH_ERR_*` code (check `ghurni_is_err`).
 - Never skip benchmarks before claiming performance improvements.
 
@@ -57,8 +57,8 @@ cyrius distlib                           # rebuild dist/ghurni.cyr from [lib].mo
 
 - **f64 everywhere** (naad/hisab are f64-only). Use the `f64_*` builtins; decimal float literals (`0.08`) lex to f64 bit patterns.
 - **naad is the ONLY backend** — the Rust `#[cfg(not(naad-backend))]` fallback (rng/math) is intentionally not ported (naad owns the randomness).
-- **No inline `#` comments inside a `struct { }` body** — the parser breaks; document fields in a comment block above the struct.
-- **No trait objects** (ADR-004): `Box<dyn Synthesizer>` is replaced by a `(GH_KIND_*, pointer)` pair + a tag-dispatch switch in `mixer.cyr`.
+- Document struct fields in a comment block above the struct.
+- **No trait objects** (ADR-004): `Box<dyn Synthesizer>` is replaced by a `(GH_KIND_*, pointer)` pair + the dispatch table in `mixer.cyr`.
 - All top-level symbols are `ghurni_` / `GHURNI_` / `Gh`-prefixed to coexist with the naad bundle in one flat namespace.
 - Audio buffers are stdlib vecs of f64; `process_block` fills a caller vec in place, `synthesize` returns a fresh vec.
 

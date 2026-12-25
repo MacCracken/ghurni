@@ -1,6 +1,6 @@
 # Build artifacts. `cyrius build` writes here; nothing under build/ belongs in
-# git — 12 compiled ELF binaries (11 MB) were tracked through 2.0.2 and shipped
-# inside every release tarball. To untrack them: git rm -r --cached build/
+# git — 12 compiled ELF binaries (11 MB) were once tracked and shipped inside every
+# release tarball.
 /build/
 
 # Resolved dependency bundles are VENDORED deliberately (cyrius.lock pins their

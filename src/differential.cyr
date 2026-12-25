@@ -25,8 +25,7 @@
 # ================================================================
 # GhDifferential. Accessor fields carry a mix of ints, f64 bit patterns, and
 # heap pointers (smoother / dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   ring_teeth(int, clamp 20..80) pinion_teeth(int, clamp 4..30)
 #   sample_rate(f64) rpm(f64) sample_position(int) load(f64 0..1) coasting(int 0/1)
 #   smooth_rpm(ptr GhSmoothedParam) dc_blocker(ptr GhDcBlocker)

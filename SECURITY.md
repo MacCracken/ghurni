@@ -71,7 +71,9 @@ wild pointer above the null page.
 - **No `free`.** Nothing in the library releases memory; synth objects and
   one-shot buffers live for the life of the allocator. Long-running consumers
   should reuse synths and stream with `process_block` rather than calling
-  `synthesize` in a loop.
+  `synthesize` in a loop, or render in an `alloc_push` scope (cyrius 6.7.19) and
+  reset its arena afterwards, as the
+  [integration guide](docs/development/integration-guide.md#one-shot-synthesis) shows.
 
 ## Reporting Vulnerabilities
 
@@ -86,13 +88,13 @@ pinned to a git tag and recorded with its commit hash in `cyrius.lock`.
 
 | Dependency | Version | Purpose | Risk |
 |------------|---------|---------|------|
-| [naad](https://github.com/MacCracken/naad) | 2.3.5 | DSP primitives (oscillators, filters, noise, additive) | Same ecosystem; the only backend |
-| [hisab](https://github.com/MacCracken/hisab) | 3.5.0 | Math / geometry, referenced by naad's bundle | Same ecosystem; pure computation |
-| [goonj](https://github.com/MacCracken/goonj) | 2.3.2 | Acoustics, referenced by naad's bundle | Same ecosystem; pure computation |
-| [sakshi](https://github.com/MacCracken/sakshi) | 2.5.10 | Structured logging; a stdlib leaf of the toolchain, not a git package, since 2.8.0 | Same ecosystem; writes to stderr |
-| cyrius toolchain | 6.7.18 | Compiler, pinned in `[package].cyrius` | Build-time |
+| [naad](https://github.com/MacCracken/naad) | 2.3.6 | DSP primitives (oscillators, filters, noise, additive) | Same ecosystem; the only backend |
+| [hisab](https://github.com/MacCracken/hisab) | 3.6.0 | Math / geometry, referenced by naad's bundle | Same ecosystem; pure computation |
+| [goonj](https://github.com/MacCracken/goonj) | 2.4.0 | Acoustics, referenced by naad's bundle | Same ecosystem; pure computation |
+| [sakshi](https://github.com/MacCracken/sakshi) | 2.7.1 | Structured logging; a stdlib leaf of the toolchain, not a git package, since 2.8.0 | Same ecosystem; writes to stderr |
+| cyrius toolchain | 6.7.24 | Compiler, pinned in `[package].cyrius` | Build-time |
 
-The pinned set is the one naad 2.3.5 itself pins, so the vendored bundles agree
+The pinned set is the one naad 2.3.6 itself pins, so the vendored bundles agree
 with what each was built against. `cyrius deps --verify` re-checks the recorded
 hashes.
 
@@ -101,5 +103,5 @@ hashes.
 > ~9 significant digits, which corrupted an audio constant in ghurni 2.0.0.
 > ghurni now stores such constants as IEEE-754 bit patterns so an older
 > consumer toolchain cannot reintroduce it, but consumers should still be on
-> cyrius ≥ 6.5.28. Building the pinned set above needs cyrius ≥ 6.7.2; older
+> cyrius ≥ 6.5.28. Building the pinned set above needs cyrius ≥ 6.7.23; older
 > toolchains fail at compile time.

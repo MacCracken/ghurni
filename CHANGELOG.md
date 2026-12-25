@@ -5,6 +5,144 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.1] - 2026-12-24
+
+**Cyrius 6.7.24, about half the time per sample, and one-shots that allocate once.** No
+public function is added and none changes.
+
+**On x86_64 the audio is byte-identical to 2.8.0**: 1,343 raw-bit renders match, so do
+1,680 more (8 configurations of each synth at 21 sample rates from 200 Hz to 192 kHz), and
+no golden moved.
+
+**On aarch64 it changes in its last digits at some sample rates.** cyrius 6.7.24 rounds
+`f64_exp` better there than 6.7.18, and ghurni takes the coefficients of the engine's
+exhaust duct and of every smoother from it. Of the same 1,680 renders, 48 changed:
+
+| Changed, of the 21 rates | Largest difference | Peak of that render |
+|---|---|---|
+| every engine at 8,000, 11,025, 12,000 and 32,000 Hz | 1.6e-15 | 0.74 |
+| every belt drive at 200 Hz | 1.4e-14 | 0.38 |
+| every chain drive at 200 Hz | 1.2e-11 | 0.34 |
+
+The renders were of 2,728 samples, and the 48 again of 19,096. The figures are what those
+showed, not bounds. Rates outside the 21 change as well: up to 192 kHz an engine has a new
+coefficient at one integer rate in ten, a supercharger at two in a thousand, and a belt, a
+chain, a transmission, a differential or a turbo at fewer. At all 21 rates aarch64 now
+renders the bits x86_64 does.
+
+### Fixed
+
+- **A one-shot allocates its output once, at its length.** Each `synthesize` grew its
+  result by `vec_push`, which rounds the storage up to a power of two and, on cyrius before
+  6.7.21, left every smaller buffer behind it as well. `ghurni_zeros` now uses naad's
+  `naad_vec_zeros`:
+
+  | `ghurni_gear_synthesize` | 2.8.0 | 2.8.0 on cyrius 6.7.24 | 2.8.1 |
+  |---|---|---|---|
+  | 2,205 samples (17,640 bytes of audio) | 65,432 bytes | 32,792 | 17,792 |
+  | 44,100 samples (352,800 bytes of audio) | 1,048,472 bytes | 524,312 | 352,952 |
+
+  A mixer channel's scratch buffer is made the same way, at the length of its first block.
+  A refused buffer still ends the process, as
+  [ADR-011](docs/architecture/adr-011-allocation-failure.md) decides, now by a fault in the
+  null page instead of the stdlib's "vec: alloc failed" and exit 1. It needed a line of its
+  own: `naad_vec_zeros` answers 0, and a `synthesize` that returned that 0 would have read
+  as success.
+- **On agnos the smoke program ran twice.** It ended in a literal `syscall(60, ..)`, which is
+  not `exit` there, so the program went on past its last line. It ends in `SYS_EXIT` now, as
+  do the tests, the benchmark, the fuzz harness, the examples and the README's sample.
+- **Two test suites faulted on agnos.** `alloc_refused` and `sweep_2_7_2` asked for memory
+  by Linux's syscall numbers and arguments. Both use agnos's own calls there now, and all 18
+  suites pass on its kernel.
+- **The README and the integration guide promised a check that does not exist.** They said a
+  failed constructor's result is refused by any function it is passed to. Only the mixer
+  refuses it; a synth's own methods fault on it, as SECURITY.md has said since 2.7.2.
+
+### Changed
+
+- **The gear, motor and turbine tones are rendered a block at a time**, with naad's
+  `additive_fill_buffer` straight into the output. The pitch of each is constant over a
+  block, and naad holds the block form to the per-sample one bit for bit.
+- **cyrius 6.7.18 -> 6.7.24, naad 2.3.5 -> 2.3.6, hisab 3.5.0 -> 3.6.0, goonj 2.3.2 ->
+  2.4.0**, the set naad 2.3.6 pins. sakshi, a stdlib leaf, goes from 2.5.10 to 2.7.1. The
+  set needs cyrius 6.7.23 or newer, measured: hisab 3.6.0 has functions that return f32,
+  which 6.7.22 refuses. It was 6.7.2.
+- **The bundle needs naad 2.3.2 or newer**, for `naad_vec_zeros`.
+- `lib/` loses the `unicode` folder and gains `alloc_scope`, `cpuid` and `mmap`: that is what
+  the 6.7.24 toolchain vendors for the leaves this project declares.
+- **The workflows download the cyrius installer before they run it.** In `curl ... | sh` a
+  failed download is an empty script, which succeeds, and the job stops later at a missing
+  `cyrius`.
+
+### Performance
+
+Paired runs, 2.8.0 and 2.8.1 back to back on the same core of a busy machine, each with
+the toolchain it pins. The figure is the median of time after over time before.
+
+| `cyrius bench`, 33 pairs | 2.8.1 / 2.8.0 |
+|---|---|
+| `ghurni_dcblocker_process` | 0.50 |
+| `ghurni_smooth_next_value` | 0.45 |
+| `engine` 0.05 s | 0.53 |
+| `gear` 0.05 s | 0.48 |
+| `motor` 0.05 s | 0.44 |
+| `turbine` 0.05 s | 0.48 |
+| `clock` 0.05 s | 0.47 |
+| `transmission` 0.05 s | 0.53 |
+| `forced_induction` 0.05 s | 0.49 |
+| `belt_drive` 2,205 samples | 0.53 |
+| mixer, 4 channels of 512 | 0.52 |
+
+Most of it is the new toolchain and dependencies: 2.8.0's own source, built on them, takes
+0.52 to 0.58 of its old time on 512-sample blocks. A consumer gets that part when it moves
+its own pin. The block tones are ghurni's part: on the same toolchain the gear takes 0.92,
+the motor 0.85 and the turbine 0.90 (120 pairs). The other seven synths' block loops did not change.
+
+### Added
+
+- **`LICENSE`.** The manifest and the README always said GPL-3.0-only, but the repository had
+  no license file. It has the notice its sibling projects carry: version 3 of the License
+  only.
+- **`tests/allocation.tcyr`** (133 assertions). A consumer can now hold what ghurni allocates
+  in an `alloc_push` scope (cyrius 6.7.19), whose memory is not zeroed. Every synth, the
+  events, the mixer and the JSON pairs give the same bits in a scope full of stale bytes, and
+  again after its reset, as on the global heap. The suite also bounds what a one-shot and
+  a mixer channel allocate, and holds that a mixer built before a scope allocates nothing in
+  it once every channel has played. The integration guide shows how to render one-shots in an
+  arena, and what a mixer needs first: a block with no channel muted.
+- `tests/alloc_refused.tcyr` refuses each request of a one-shot's output buffer in turn, in a
+  child process, and each stops it. `tests/sweep_2_7_2.tcyr` also refuses `null` and a quoted
+  number where the JSON readers expect an integer.
+- 17 suites / 1,143 assertions -> 18 / 1,283. Fuzz is unchanged at 2,902 checks.
+
+### Documentation
+
+- **`#derive(Serialize)` stays out.** cyrius 6.7.19 fixed the read past the NUL that drove
+  ghurni off it in 2.7.2, but at 6.7.24 the derived reader still accepts `{}`, a missing or an
+  unknown member, trailing text, `null`, 5.5 for an integer, and a number past 2^63.
+- Statements that cyrius has since made false are corrected in the source comments,
+  CLAUDE.md, CONTRIBUTING.md, the guides and the ADRs: that a `#` comment inside a struct
+  breaks the parser, that no duplicate definition is ever reported, that there is no
+  `private` and no trait object, that `f64_to` overflows to `INT64_MIN`, and the size limits
+  of `#inline`. ADR-004 also said that cyrius has no `Result`; the stdlib had one when the
+  port was made.
+- `state.md` no longer says that 12 binaries are tracked under `build/`. They were removed on
+  2026-08-27.
+- The roadmap's "Throughput" arc loses what this release did, and records that no consumer
+  holds the rest up.
+
+### Verified
+
+- **dhvani 2.11.3** with this bundle, on its own cyrius 6.7.18 / naad 2.3.5 set: its
+  `tests/mechanical.tcyr` passes 23 of 23, as it does with ghurni 2.8.0. On that set the
+  smoke, the fuzz harness and all of ghurni's suites but `allocation`, which needs
+  `alloc_push`, pass too.
+- **aarch64**, under `qemu-aarch64`: all 18 suites pass, and the 1,343 and the 1,680 renders
+  match x86_64's bit for bit.
+- **agnos**, on the 1.58.2 kernel in QEMU: all 18 suites pass, 1,283 assertions, and the
+  smoke runs once. Under mirshi 1.14.0, which has no `fork`, `alloc_refused` leaves out the 4
+  assertions that need a child process and says so; the rest pass.
+
 ## [2.8.0] - 2026-11-16
 
 **"Phase Continuity": the defects 2.7.2 could not fix in a patch, because fixing them

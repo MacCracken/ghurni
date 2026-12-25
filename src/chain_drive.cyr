@@ -26,8 +26,7 @@
 # ================================================================
 # GhChainDrive. Accessor fields carry a mix of ints, f64 bit patterns, and heap
 # pointers (smoother / dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   links(int 10..500) sprocket_teeth(int 4..64) sample_rate(f64) rpm(f64)
 #   sample_position(int) smooth_rpm(ptr GhSmoothedParam)
 #   dc_blocker(ptr GhDcBlocker) noise_gen(ptr naad NoiseGenerator)

@@ -29,9 +29,9 @@ if (ghurni_is_err(engine) == 1) {
 ```
 
 This is not optional politeness. `ghurni_engine_new` returns `-1` for a bad
-sample rate or an unknown engine type, and `-1` is not a pointer. Library
-functions that take a synth reject an error code rather than dereferencing it,
-but the value is still useless as a synth.
+sample rate or an unknown engine type, and `-1` is not a pointer. Only the mixer
+refuses it: a synth's own methods do not check their handle, so
+`ghurni_engine_set_rpm(-1, ...)` faults.
 
 ## One-Shot Synthesis
 
@@ -48,6 +48,27 @@ print_num(vec_len(samples));    # 44100
 44.1 kHz). An over-range or sub-sample duration returns
 `GH_ERR_INVALID_PARAMETER` rather than allocating unboundedly or returning an
 empty buffer.
+
+The vec is allocated once, at its length, and nothing frees it. To render one-shots in
+a loop, give them an arena: everything ghurni allocates goes through the stdlib's
+`alloc`, so an `alloc_push` scope (cyrius 6.7.19) holds it.
+
+```cyrius
+var scratch = arena_allocator(0x100000);    # 1 MiB: 8 bytes a sample, and a little over
+if (alloc_push(scratch) != 0) { return 1; }
+var hit = ghurni_gear_synthesize(gear, f64_from(1500), 0.05);
+# ... copy hit's samples into your own mix buffer ...
+alloc_pop();
+reset_via(scratch);
+```
+
+What must outlive the scope is built before it: the synths, and a mixer with all its
+channels, each of which has already rendered a block of the largest size you use. A
+channel's scratch buffer is made in the first block that plays the channel, and is kept.
+A muted channel is skipped, so mute none in that block and mute afterwards: a channel
+that was muted from the start gets its buffer from the arena when it is unmuted inside the
+scope, and writes through a dead pointer after the reset. An arena too small for the
+buffer ends the process ([ADR-011](../architecture/adr-011-allocation-failure.md)).
 
 ## Streaming (Real-Time)
 
@@ -266,9 +287,10 @@ ghurni_mixer_process_block_stereo(mixer, left, right);
 
 Each channel keeps a scratch buffer sized to the block length and reuses it, so
 a fixed-block-size callback allocates once per channel, not once per block. Keep
-the block size stable to keep it that way. For stereo, `left` and `right` must
-be distinct vecs; the shorter of the two bounds the work, and the tail of the
-longer one is left untouched rather than zeroed.
+the block size stable to keep it that way. The buffer is made in the first block that
+plays the channel, so one muted from the start allocates in the first block after it is
+unmuted. For stereo, `left` and `right` must be distinct vecs; the shorter of the two
+bounds the work, and the tail of the longer one is left untouched rather than zeroed.
 
 > ⚠ **The `(GH_KIND_*, pointer)` pair must match.** The tag declares which struct
 > the pointer addresses. `add_channel` range-checks the tag and rejects error
@@ -295,7 +317,10 @@ var trans  = ghurni_preset_manual_5speed(f64_from(44100));
 ## Determinism
 
 Identical parameters and an identical call sequence produce bit-identical
-output ([ADR-003](../architecture/adr-003-deterministic-synthesis.md)). Noise
+output ([ADR-003](../architecture/adr-003-deterministic-synthesis.md)) from the same
+build. Another toolchain or another architecture can round a filter coefficient
+differently, and the last digits of the samples then differ: at an odd rate such as
+9,881 Hz an engine does not have the same bits on aarch64 as on x86_64. Noise
 seeds are derived from constructor parameters, so instances with different seeds
 decorrelate, and layered turbos' hiss sums incoherently, as it should.
 

@@ -5,17 +5,19 @@
 
 ## Version
 
-**2.8.0** — Cyrius port, hardened and pinned through two P(-1) sweeps (2.0.2, 2.7.2);
+**2.8.1** — Cyrius port, hardened and pinned through two P(-1) sweeps (2.0.2, 2.7.2);
 oracle retired; RPM loudness law (ADR-005), acoustic depth (ADR-006), load tilt +
 diesel clatter (ADR-007), a control surface that no longer lies (ADR-008), stems
 deferred on measurement with convolution closed (ADR-009), a quarter-wave exhaust
 waveguide (ADR-010), and phase integrated from the speed in force rather than
 derived from position (ADR-012, "Phase Continuity").
 Dependency set:
-cyrius 6.7.18 · naad 2.3.5 · hisab 3.5.0 · goonj 2.3.2, with sakshi 2.5.10 as a
+cyrius 6.7.24 · naad 2.3.6 · hisab 3.6.0 · goonj 2.4.0, with sakshi 2.7.1 as a
 stdlib leaf of the toolchain (no longer a git package).
-Toolchain floor of the full set: cyrius 6.7.2. The bundle itself also builds and
-passes on cyrius 6.6.3 with naad 2.2.2, the oldest consumer toolchain.
+Toolchain floor of the full set: cyrius 6.7.23, because hisab 3.6.0 has functions that
+return f32. The bundle itself needs naad 2.3.2, for `naad_vec_zeros`. On cyrius 6.7.18
+with naad 2.3.5, which dhvani 2.11.3 pins, the smoke, the fuzz harness and every suite
+but `allocation` pass; that one needs 6.7.19's `alloc_push`.
 (1.0.0 was the final Rust crate; it served as the parity oracle at `rust-old/`
 and was retired in 2.0.4 — recoverable at tag `2.0.3`.)
 
@@ -26,7 +28,7 @@ and was retired in 2.0.4 — recoverable at tag `2.0.3`.)
 non-naad fallback path, which ADR-004 drops. All 44 Rust integration tests are
 reproduced as behavioural-parity `.tcyr` suites; smoke binary + benchmarks green.
 
-## Modules (`src/*.cyr`, 19 modules, 4,921 lines)
+## Modules (`src/*.cyr`, 19 modules, 4,924 lines)
 
 | Layer | Modules |
 |-------|---------|
@@ -35,9 +37,9 @@ reproduced as behavioural-parity `.tcyr` suites; smoke binary + benchmarks green
 | L2 composites | `mixer` `presets` |
 | entry | `main` (smoke) |
 
-Bundle: `dist/ghurni.cyr` (4,849 lines, `cyrius distlib`).
+Bundle: `dist/ghurni.cyr` (4,852 lines, `cyrius distlib`).
 
-## Tests (`tests/*.tcyr`, 17 suites, 1,143 assertions, 0 failures)
+## Tests (`tests/*.tcyr`, 18 suites, 1,283 assertions, 0 failures)
 
 > Count with `cyrius test 2>&1 | grep -E '^[0-9]+ passed, [0-9]+ failed \([0-9]+ total\)$'`
 > and sum the leading numbers. Do NOT sum every `N passed` line: the run's final
@@ -63,11 +65,15 @@ Bundle: `dist/ghurni.cyr` (4,849 lines, `cyrius distlib`).
 | `names_events` | 2.7.2 — every wire name both ways, GH_EVENT_* values, event shape |
 | `boundaries` | 2.7.2 — constructor codes, over-long synthesize, both ends of every clamp |
 | `continuity` | 2.8.0 — ADR-012: no audio depends on `sample_position`, crank and ring track the integral of speed, tick counts and tick length, whole-firing misfires, the hybrid's two synths, ramps, every rate from 1 Hz, reverse gear, the dispatch table, 0 bytes per block |
-| `alloc_refused` | 2.8.0 — replaces the stdlib `alloc` and refuses exactly the noise generator's request in each of the ten constructors |
+| `alloc_refused` | 2.8.0 — replaces the stdlib `alloc` and refuses exactly the noise generator's request in each of the ten constructors; 2.8.1 — a refused output buffer stops the process |
+| `allocation` | 2.8.1 — the same bits in an `alloc_push` scope full of stale bytes as on the global heap; one-shots and a mixer channel's scratch allocate once, at their length; a mixer built before a scope allocates nothing in it once every channel has played |
 
-`cyrius bench` (`benches/ghurni.bcyr`): DcBlocker ~10 ns/sample, smoother
-~10 ns/sample, engine/gear one-shot synthesis, the streaming 4-channel mixer
-path, and belt_drive's block loop.
+`cyrius bench` (`benches/ghurni.bcyr`): DcBlocker and smoother per sample, one-shot
+synthesis for seven synths, the streaming 4-channel mixer path, belt_drive's block loop,
+and three engine block sizes. In paired runs 2.8.1 on cyrius 6.7.24 takes 0.44 to 0.54 of
+the time 2.8.0 took on 6.7.18.
+
+All 18 suites also pass on aarch64 (`qemu-aarch64`) and on the agnos 1.58.2 kernel in QEMU.
 
 `cyrius audit` exits **0** (fmt · lint · docs · tests · bench).
 `cyrius coverage`: 158/210 functions referenced (75%) — a floor, not a proof.
@@ -93,7 +99,7 @@ Fuzz: `fuzz/ghurni.fcyr`, 2,902 adversarial checks (`cyrius fuzz`, and `--poison
   diagnostic text via `ghurni_err_name`.
 - **Tag dispatch** replaces `Box<dyn Synthesizer>` trait objects (ADR-004).
 - **Serde**: enums roundtrip via name↔code helpers; POD structs (DcBlocker,
-  SmoothedParam, Event) via `#derive(Serialize)`; synth structs holding opaque
+  SmoothedParam, Event) via hand-written strict codecs; synth structs holding opaque
   naad pointers drop deep serialization.
   ⚠ The old justification here — "nothing meaningful survived the Rust
   `#[serde(skip)]`" — was **false for `MixerChannel`**: only `synth` and
@@ -155,8 +161,8 @@ transliteration could not:
   at `GHURNI_MAX_SAMPLES` (2^26 samples, ~25 min at 44.1 kHz) and returns
   `GH_ERR_INVALID_PARAMETER` beyond it. The oracle is uncapped: Rust's `as usize`
   saturates and `vec![0.0; usize::MAX]` fails loudly, whereas Cyrius `f64_to`
-  overflows to `INT64_MIN` (silently empty) and the stdlib `vec_push` aborts the
-  whole process past `VEC_CAP_MAX`. Both outcomes violate the zero-panic rule,
+  overflowed to `INT64_MIN` (silently empty) until cyrius 6.6.8, and the stdlib
+  `vec_push` aborts the whole process past `VEC_CAP_MAX`. Both violate the zero-panic rule,
   so the port reports an error where the oracle would have died or lied.
 - **Enum ids are range-checked.** Rust's exhaustive `match` proved the id was a
   real variant; Cyrius's `i64` cannot, so each constructor now rejects an
@@ -192,11 +198,7 @@ cyrius build docs/examples/simple_engine.cyr build/ex_simple_engine && ./build/e
 `distlib --check` → `audit` → `deny` → `fuzz` → `fuzz --poison` → `coverage --min` →
 build **and run** the examples. Release verifies VERSION/tag consistency and ships a
 source tarball + SHA256SUMS. Both workflows default to read-only and fetch the cyrius
-installer at the pinned tag (2.7.2).
-
-⚠ **12 compiled ELF binaries (11 MB) are still tracked under `build/`** and ship
-in every release tarball. `.gitignore` covers them as of 2.0.3, but untracking
-needs `git rm -r --cached build/`.
+installer at the pinned tag (2.7.2), to a file before it runs (2.8.1).
 
 ## `rust-old/` — RETIRED in 2.0.4
 
@@ -214,11 +216,6 @@ patch release.
 
 - None outstanding for parity.
 - **Allocation failure is fail-stop**, decided on measurement in ADR-011.
-- **Presized output buffers.** Every `*_synthesize` grows its result one `vec_push`
-  at a time, so the doubling allocator burns ~2x the delivered heap. naad 2.3.2's
-  `naad_vec_zeros` would fix it, and since 2.8.0 `ghurni_zeros` is the one place to
-  change. Scheduled for 2.10.0; dhvani 2.3.1 has reached naad 2.3.3 and cyrius 6.7.18,
-  which was that arc's precondition.
 - **STARTUP on a running engine cuts its combustion term at the trigger** (found by
   2.8.0's A/B review). The gate is `1 - ufrac`, about 0 on the first sample, so a
   running hybrid's whine stops instantly. Audio-changing; scheduled in the roadmap.

@@ -62,6 +62,19 @@ ghurni already passed on the code of every other naad constructor, so it now che
 This passes on a report naad makes; it is not an allocation check of ghurni's own.
 The decision above stands for those.
 
+## Amendment, 2.8.1: the output buffer is presized, and stops on a refusal
+
+`ghurni_zeros` makes each `synthesize`'s output with naad's `naad_vec_zeros`, which
+answers 0 when an allocation is refused. Passed on, that 0 would have been the silent
+case this ADR exists to exclude: `process_block` refuses a 0 buffer, and `synthesize`
+would then return the 0, which `ghurni_is_err` reads as success. So `ghurni_zeros`
+stores through it and the process ends there, in the null page, as naad's own callers
+do. `tests/alloc_refused.tcyr` refuses each of a one-shot's requests in turn, in a
+child process, and each one stops it.
+
+The mixer's scratch buffers are made by the same helper, so a refusal there ends the
+process in the same place.
+
 ## Alternatives considered
 
 - **Check every constructor.** About 40 sites, each a new error return that no test

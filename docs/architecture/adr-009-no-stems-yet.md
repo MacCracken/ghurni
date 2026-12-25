@@ -169,14 +169,15 @@ shipped a whole release of, and both bit-identical at every golden:
 
 **1. `GhEngine_set_intake_resonance` was a dead store.** `engine.cyr:354` retunes
 the exhaust body from its field every block; `intake_filter` was built once in
-`_new` from a constructor *local* and never retuned. Cyrius has no visibility
-control, so that accessor is public API — a public engine parameter that provably
-did nothing. Measured before the fix: `intake_resonance = 9999 Hz` changed **0 of
-4410 samples**; `exhaust_resonance` changed **4410 of 4410**. Fixed by mirroring
-`:354`, reapplying the same nyquist clamp. Bit-identical by default, because the
-field holds exactly the value the filter was built with and naad's
-`filter_biquad_set_params` only recomputes coefficients — `filter_biquad_reset` is
-the separate call that touches the delay line.
+`_new` from a constructor *local* and never retuned. ghurni hides none of its
+accessors (cyrius has had `private` since 6.5.0), so that one is public API — a
+public engine parameter that provably did nothing. Measured before the fix:
+`intake_resonance = 9999 Hz` changed **0 of 4410 samples**; `exhaust_resonance`
+changed **4410 of 4410**. Fixed by mirroring `:354`, reapplying the same nyquist
+clamp. Bit-identical by default, because the field holds exactly the value the
+filter was built with and naad's `filter_biquad_set_params` only recomputes
+coefficients — `filter_biquad_reset` is the separate call that touches the delay
+line.
 
 **2. Transmission's ADR-007 load tilt was never wired.** `transmission.cyr:163`
 computed `tx_tilt` and **no line read it** — the variable occurred exactly once in
@@ -245,7 +246,8 @@ The project treats correcting its own stale claims as part of each release.
   bug, fixed here.
 - **roadmap.md — "`sample_position` is vestigial in two synths."** Wrong, and
   ADR-008 already narrowed it once from three. Nothing *inside* transmission or
-  forced_induction reads it, but Cyrius has no visibility control, so the
+  forced_induction reads it, but ghurni hides none of its accessors (cyrius has had
+  `private` since 6.5.0; using it is in the roadmap's 3.0.0 backlog), so the
   accessors are public API returning a meaningful value — samples rendered.
   Deleting the write would make a legitimate consumer read return 0 forever;
   deleting the accessor would be a breaking change a MINOR may not make. Both are

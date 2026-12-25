@@ -957,7 +957,7 @@ test_group("engine body filters: BOTH resonances are live (ADR-009)");
 # Until 2.5.0 only the exhaust body was retuned from its field each block
 # (engine.cyr:354). intake_filter was built once in _new from a constructor LOCAL
 # and never retuned, so GhEngine_set_intake_resonance wrote a field nothing read.
-# Cyrius has no visibility control, so that accessor is public API: a public
+# Every derived accessor is public API, so that was a public
 # engine parameter that provably did nothing. MEASURED before the fix --
 # intake_resonance = 9999 Hz changed 0 of 4410 samples; exhaust_resonance changed
 # 4410 of 4410. Same class as ADR-008's five dead events.
@@ -1062,4 +1062,4 @@ assert_f_gt(f64_div(br_rms_low, br_rms_default), 0.9,
   "a waveguide's throughput is level-invariant under retuning -- by design");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

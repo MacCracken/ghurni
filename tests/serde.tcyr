@@ -54,4 +54,4 @@ assert_eq(streq(ghurni_err_name(GH_ERR_INVALID_PARAMETER), "invalid parameter"),
 assert_eq(streq(ghurni_err_name(GH_ERR_COMPUTATION), "computation error"), 1, "ComputationError name");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

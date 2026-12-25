@@ -16,6 +16,9 @@
 #
 # Nothing is written down: noise_new's own request pattern is logged, then found
 # inside each constructor's log, and exactly that request is refused.
+#
+# The last group (2.8.1) holds ADR-011's side of it: a `synthesize` whose output buffer
+# is refused must stop, because naad_vec_zeros answers 0 and a 0 reads as success.
 include "src/error.cyr"
 include "src/logging.cyr"
 include "src/dsp.cyr"
@@ -40,10 +43,19 @@ var FI_N = 0;
 var FI_COUNT = 0;
 var FI_LOGGING = 0;
 var FI_LOGN = 0;
-var FI_LOG[8192];
+var FI_LOG[1024];
 var FI_PTR = 0;
 var FI_END = 0;
-var FI_ARENA = 0x10000000;   # 256 MiB, reserved on first use
+var FI_ARENA = 0x400000;   # 4 MiB, mapped on first use; the suite takes about 0.1
+
+#ifdef CYRIUS_TARGET_AGNOS
+# map_zeroed(n) -- n bytes of zeroed private memory. agnos's mmap takes the length alone.
+fn map_zeroed(n) { return sys_mmap(n); }
+#endif
+#ifndef CYRIUS_TARGET_AGNOS
+# map_zeroed(n) -- n bytes of zeroed private memory.
+fn map_zeroed(n) { return syscall(SYS_MMAP, 0, n, 3, 0x22, 0 - 1, 0); }
+#endif
 
 # The stand-in allocator: the stdlib's refusals for a size it cannot serve, then
 # the log and the armed refusal, then a 16-byte-aligned bump from a private mapping,
@@ -58,7 +70,7 @@ fn alloc(size): i64 {
     }
     if ((FI_ARMED == 1) && (FI_COUNT == FI_N)) { return 0; }
     if (FI_PTR == 0) {
-        FI_PTR = syscall(9, 0, FI_ARENA, 3, 0x4022, 0 - 1, 0);
+        FI_PTR = map_zeroed(FI_ARENA);
         FI_END = FI_PTR + FI_ARENA;
     }
     var p = FI_PTR;
@@ -149,5 +161,79 @@ while (kk < GHURNI_KIND_COUNT) {
     kk = kk + 1;
 }
 
+# A refusal ADR-011 leaves fail-stop is measured in a child process.
+var STOPPED = 0 - 1;     # it ended before it could exit
+var NO_FORK = 0 - 2;     # there was no child
+var NO_STATUS = 0 - 3;   # the wait for it failed
+#ifdef CYRIUS_TARGET_AGNOS
+# child_end(pid) -- the exit code of child `pid`, STOPPED or NO_STATUS. agnos's wait answers
+# with the status itself, and a fault there is an exit with 128 + its vector.
+fn child_end(pid) {
+    var s = sys_waitpid_block(pid);
+    if (s < 0) { return NO_STATUS; }
+    if ((WIFEXITED(s) == 0) || (WEXITSTATUS(s) >= 128)) { return STOPPED; }
+    return WEXITSTATUS(s);
+}
+#endif
+#ifndef CYRIUS_TARGET_AGNOS
+# child_end(pid) -- the exit code of child `pid`, STOPPED or NO_STATUS.
+fn child_end(pid) {
+    var status[8];
+    store64(&status, 0);
+    if (sys_waitpid(pid, &status, 0) != pid) { return NO_STATUS; }
+    var s = load64(&status) & U32_MASK;
+    if (WIFEXITED(s) == 0) { return STOPPED; }
+    return WEXITSTATUS(s);
+}
+#endif
+# child(f, n) -- the exit code f(n) gives a child process, or one of the three above.
+fn child(f, n) {
+    var pid = sys_fork();
+    if (pid < 0) { return NO_FORK; }
+    if (pid == 0) {
+        sys_close(2);
+        sys_exit(fncall1(f, n));
+    }
+    return child_end(pid);
+}
+# late(n) -- a gear one-shot whose nth request from here on is refused (0: none is).
+# The gear is built first, so the only requests are the output buffer's.
+# 0 = rendered, 7 = the render came back as a 0, which ghurni_is_err reads as success.
+fn late(n) {
+    var g = build(GH_KIND_GEAR);
+    FI_COUNT = 0;
+    FI_N = n;
+    FI_ARMED = 1;
+    var out = ghurni_gear_synthesize(g, f64_from(1500), 0.05);
+    FI_ARMED = 0;
+    if (out == 0) { return 7; }
+    if (ghurni_is_err(out) == 1) { return 8; }
+    if (vec_len(out) != 2205) { return 9; }
+    return 0;
+}
+
+test_group("a refused output buffer stops the process, and is never a 0 that reads as success");
+var plain = child(&late, 0);
+var forks = 1;
+#ifdef CYRIUS_TARGET_AGNOS
+# The kernel forks since agnos 1.56.54. mirshi 1.14.0 does not, and says -1.
+if (plain == NO_FORK) {
+    forks = 0;
+    println("  skipped: no fork here, so there is no child to measure");
+}
+#endif
+if (forks == 1) { assert_eq(plain, 0, "unarmed, the one-shot renders"); }
+FI_LOGGING = 1;
+FI_LOGN = 0;
+var lz = ghurni_zeros(2205);
+FI_LOGGING = 0;
+var late_requests = FI_LOGN;
+assert_gte(late_requests, 2, "the buffer takes a header and storage at least");
+var ln = 1;
+while ((forks == 1) && (ln <= late_requests)) {
+    assert_eq(child(&late, ln), STOPPED, "refused at this request, it stops");
+    ln = ln + 1;
+}
+
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

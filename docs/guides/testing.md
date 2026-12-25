@@ -13,6 +13,11 @@ cyrius audit                 # fmt + lint + docs + tests + bench (the CI gate)
 `cyrius audit` must exit 0 before a release. It is the same gate naad's CI
 enforces.
 
+The suites also build with `cyrius build --aarch64` and `cyrius build --agnos`. CI runs
+neither, so run both before a release: aarch64 under `qemu-aarch64`, agnos on its kernel or
+under mirshi. A syscall number or argument list written for Linux means something else on
+agnos, so give a suite that needs one an arm of its own under `#ifdef CYRIUS_TARGET_AGNOS`.
+
 ## Suite Layout
 
 Each `tests/*.tcyr` file includes the `src/*.cyr` modules it needs directly
@@ -37,7 +42,8 @@ Each `tests/*.tcyr` file includes the `src/*.cyr` modules it needs directly
 | `boundaries` | each constructor's error code, over-long synthesize, both ends of every clamp |
 | `spectral` | FFT assertions that audio lands where the RPM physics says — peak frequencies, load brightening for every load-taking synth, and the exhaust duct's odd-harmonic series and boom depth |
 | `continuity` | ADR-012 (2.8.0): no synth's audio depends on its `sample_position`; the crank and ring track a replica integral of the speed; tick counts through a ramp and tick length at any rate; whole-firing misfires; ramps across block edges; every synth at every rate from 1 Hz; 0 bytes per block |
-| `alloc_refused` | replaces the stdlib `alloc` (cycc keeps the last definition) and refuses exactly the noise generator's request in each constructor, located by its logged allocation pattern |
+| `alloc_refused` | replaces the stdlib `alloc` (cycc keeps the last definition) and refuses exactly the noise generator's request in each constructor, located by its logged allocation pattern; and refuses a one-shot's output buffer in a child process, which must stop (left out, with a note, where agnos has no `fork`, as under mirshi 1.14.0) |
+| `allocation` | no result depends on what fresh memory holds: every synth, the mixer, the events and the JSON pairs give the same bits in an `alloc_push` scope full of stale bytes as on the global heap; a one-shot allocates its output once, at its length; a mixer built before a scope allocates nothing in it once every channel has played |
 
 ## Writing Assertions That Are Worth Having
 

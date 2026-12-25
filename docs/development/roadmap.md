@@ -21,19 +21,15 @@ listed here: it lives in [`CHANGELOG.md`](../../CHANGELOG.md) and the
 
 ---
 
-## Now: `2.8.0` "Phase Continuity"
+## Now: `2.8.1`
 
-**The defects 2.7.2 could not fix in a patch, because fixing them changes audio.**
-Phase is anchored to the speed in force instead of derived from absolute position, a
-clock tick has a duration, a misfire skips a whole firing, the hybrid's starter has its
-own synth, block-stepped terms ramp, every synth builds and keeps its partials at any
-valid rate, and a negative ratio is a reverse gear. A speed held from the first sample
-renders 2.7.2's bits; audio differs only where a rate changed.
-[ADR-012](../architecture/adr-012-phase-continuity.md) records it, and the full record
-is in the [CHANGELOG](../../CHANGELOG.md). Also moves to naad 2.3.5, hisab 3.5.0 and
-goonj 2.3.2, with sakshi now a stdlib leaf.
+2.8.0 "Phase Continuity" anchored every phase to the speed in force
+([ADR-012](../architecture/adr-012-phase-continuity.md)). 2.8.1 moves to cyrius 6.7.24,
+naad 2.3.6, hisab 3.6.0 and goonj 2.4.0, allocates each one-shot once, and takes naad's
+block fill for the gear, motor and turbine tones. The full record is in the
+[CHANGELOG](../../CHANGELOG.md).
 
-**Patch line `2.8.x`**: anything the new goldens and A/B renders turn up that does not
+**Patch line `2.8.x`**: anything the goldens and A/B renders turn up that does not
 move audio on valid input. A change that does move it goes to a minor below.
 
 ---
@@ -67,26 +63,29 @@ Arc 3d and the 2.6.x patch line.
 
 ## `2.10.0` "Throughput"
 
-**Theme: take what naad 2.3.x offers, once consumers can follow.** Every item here
-raises the consumer floor to naad 2.3.3 and cyrius 6.7.18. **dhvani reached both in
-2.3.1** (checked at 2.8.0), so this arc is unblocked. jalwa still reaches ghurni through
-dhvani 2.2.4 on cyrius 6.6.3, so check it before raising the floor.
+**Theme: take what naad 2.3.x offers.** Nothing outside this repo holds it up any
+longer: dhvani 2.7.2, which jalwa pins, and dhvani 2.11.3 both use naad 2.3.5 on cyrius
+6.7.18. Two items left this arc in 2.8.1, because they turned out to be bit-identical:
+the presized output buffer, and the block fill of the gear, motor and turbine tones.
 
-- [ ] **naad block forms**: `noise_fill_buffer`, `filter_biquad_process_buffer`,
-      `additive_fill_buffer` and `osc_fill_buffer`, wherever the noise draw order and
-      per-sample parameters allow a block. naad holds each to its per-sample path
-      bit for bit, so this is a speed change only, and must be proved so here too.
-- [ ] **Presized output buffers.** `synthesize` grows its result one `vec_push` at a
-      time, so 2,205 samples allocate 65 KB for 17 KB of audio. `naad_vec_zeros`
-      (naad 2.3.2) is the presized vec this was blocked on, and `ghurni_zeros` (2.8.0)
-      is the one place to change.
+- [ ] **The rest of naad's block forms.** `noise_fill_buffer` and
+      `filter_biquad_process_buffer` fit the motor, the turbine and the belt, which draw
+      one noise sample per output sample. They need a second buffer beside `out`, and a
+      block may not allocate, so the synth has to own one or work in chunks on the stack.
+      The turbine's duct tone needs that buffer too. `osc_fill_buffer` on the belt's
+      squeal gained 2%, inside the spread of 100 paired runs, so 2.8.1 left it out. The
+      engine, transmission, differential and forced induction retune their tones inside
+      the block.
 - [ ] **Settled smoothers cost a call per sample.** 2.8.0 added two per-sample
       smoothers to the transmission (+13% on its one-shot) and two to the differential.
-      A settled smoother returns its target; skipping the arithmetic then is
-      bit-identical except for a target of -0.0, which no ghurni setter produces.
+      Skipping the arithmetic inside `ghurni_smooth_next_value` once it has settled gained
+      nothing: 0.999 on the transmission and 0.988 on the differential over 100 paired
+      runs at 2.8.1. What is left to try is skipping the call in the synths' loops. That is
+      bit-identical unless the target is -0.0 or a subnormal, which the smoother turns
+      into +0.
 - [ ] **Envelope cost.** `naad_db_to_amplitude` is `f64_pow` per sample in clock, gear
       and engine, and `f64_pow` doubled at cyrius 6.6.10. Any replacement must hold
-      the goldens.
+      the goldens, and one that moves a raw bit belongs in this minor, not in a patch.
 
 ---
 
@@ -143,7 +142,9 @@ can go in a minor.
   what every existing call means.
 - **Accessor visibility.** `#derive(accessors)` setters are public API (ADR-009) and
   bypass every validation a real setter does: `GhEngine_set_sample_rate(e, 0)` renders
-  NaN for good. Hiding them needs language support, and it breaks callers.
+  NaN for good. The language can hide them now: `private;` at the top of a file makes
+  the setters it derives private to that file (probed at cyrius 6.7.24). What keeps this
+  here is that it breaks callers.
 - **Checked handles.** A synth method given a failed constructor's code faults at the
   null page. Checking `self` everywhere is the ADR-004 caller contract today, and
   typed handles would replace it.
@@ -155,15 +156,6 @@ can go in a minor.
   split, and `ghurni_map_naad_error`, which ignores its argument.
 
 ---
-
-## Upstream
-
-- **cyrius `#derive(Serialize)` reads past the NUL** on an unterminated key: its key
-  scan is `while (load8(json + p) != 34)`. ghurni stopped using the derive in 2.7.2.
-  Filed with cyrius as
-  `docs/development/issues/2026-11-07-derive-serialize-key-scan-reads-past-nul.md`.
-  ghurni can go back to the derive once that ships, if the strict reader is kept for
-  its validation.
 
 ## Dropped
 
@@ -177,6 +169,10 @@ Removed with reasons, so they are not re-proposed:
   (`cyrius coverage --min`), not a target. A green suite can pin nothing.
 - **`cyrius vet` UNTRUST on `dist/ghurni.cyr`**: structural, since it is the project's
   own generated bundle, and the manifest has no trust list.
+- **Going back to `#derive(Serialize)`**: cyrius 6.7.19 fixed the read past the NUL that
+  drove ghurni off it in 2.7.2, but the derived reader still accepts what ghurni must
+  refuse. At 6.7.24 it takes `{}` as a Backfire, a missing or an unknown member, trailing
+  text, `null`, 5.5 for an integer, and an integer past 2^63, wrapped.
 - **Allocation-failure handling**: decided in
   [ADR-011](../architecture/adr-011-allocation-failure.md) as fail-stop, on measurement.
 

@@ -164,4 +164,4 @@ assert_eq(streq(nm, "Diesel"), 1, "name == Diesel");
 assert_eq(ghurni_enginetype_from_name(nm), GH_ENGINE_DIESEL, "roundtrips to Diesel");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

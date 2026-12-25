@@ -632,4 +632,4 @@ assert_eq(vec_get(zz, 6), 0, "all zero");
 assert_eq(vec_len(ghurni_zeros(0)), 0, "zeros(0) is empty");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

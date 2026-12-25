@@ -161,4 +161,4 @@ var chn = ghurni_chain_drive_new(110, 15, SR);
 assert_eq(audio_all_finite(ghurni_chain_drive_synthesize(chn, f64_from(3000), 0.5)), 1, "chain valid");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

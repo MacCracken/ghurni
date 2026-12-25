@@ -86,4 +86,4 @@ assert_eq(GhEvent_arg0(e2), GhEvent_arg0(e), "event arg0 roundtrips");
 assert_eq(GhEvent_arg1(e2), GhEvent_arg1(e), "event arg1 roundtrips");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

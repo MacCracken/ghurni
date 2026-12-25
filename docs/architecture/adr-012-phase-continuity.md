@@ -194,7 +194,7 @@ every rpm in this library is.
 ### 8. Refactors that needed new names
 
 - `ghurni_zeros(n)` replaces ten copies of the zero-fill loop in `synthesize`.
-  It is the one place 2.10.0's presized buffers will change.
+  It was the one place 2.8.1's presized buffers had to change.
 - `ghurni_mixer_mix` is the one channel loop for mono and stereo.
 - The four tag dispatchers read a table. `ghurni_kind_method(kind, method)`
   returns a function pointer from it, and the dispatchers call it with `callptr`.

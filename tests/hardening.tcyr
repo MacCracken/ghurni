@@ -610,4 +610,4 @@ assert_eq(duct_refused, GH_ERR_SYNTHESIS_FAILED, "refused duct line reaches the 
 assert_eq(ghurni_is_err(ghurni_engine_new(GH_ENGINE_GASOLINE, 4, SR)), 0, "the real length still builds");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

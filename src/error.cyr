@@ -169,11 +169,12 @@ fn ghurni_fmod(a, b) {
 # ================================================================
 # Strict reader for the flat JSON objects GhEvent, GhDcBlocker and
 # GhSmoothedParam serialize to (2.7.2). These three used #derive(Serialize), whose
-# generated scanner walks a key with `while (load8(json + p) != 34)` and never
-# stops at the NUL, so an unterminated key read past the end of the string and
-# could parse fields out of a neighbouring allocation. It also took `{}` as a
-# valid all-zero struct. This accepts exactly three integer members, each key
-# once, and nothing after the closing brace; every read stops at the NUL.
+# scanner ran past the NUL of an unterminated key and could parse fields out of a
+# neighbouring allocation. cyrius 6.7.19 fixed that, but at 6.7.24 the derived reader
+# still takes `{}` as an all-zero struct, a missing or an unknown member, text after
+# the closing brace, `null` and 5.5 for an integer, and an integer past 2^63, wrapped.
+# This accepts exactly three integer members, each key once, and nothing after the
+# closing brace; every read stops at the NUL. tests/sweep_2_7_2.tcyr holds it to that.
 # ================================================================
 fn GhJson_ws(json, p) {
     var c = load8(json + p);

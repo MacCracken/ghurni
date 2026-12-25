@@ -56,8 +56,7 @@ fn ghurni_gearmaterial_from_name(s) {
 # ================================================================
 # GhGear. Accessor fields carry a mix of ints, f64 bit patterns, and heap
 # pointers (dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   teeth(int 4+) material(int GH_GEAR_*) resonance(f64 Hz)
 #   decay(f64, a fraction of a mesh cycle, despite the oracle's name decay_s)
 #   brightness(f64) sample_rate(f64) rpm(f64) load(f64 0..1) sample_position(int)
@@ -231,10 +230,15 @@ fn ghurni_gear_process_block_naad(self, out) {
         GhGear_set_mesh_anchor_freq(self, mesh_freq);
     }
 
+    # The pitch is block-constant and nothing else drives this oscillator, so its
+    # whole block goes into `out` first, and each sample below starts from its own
+    # tone (2.8.1). naad holds the fill to additive_next_sample bit for bit.
+    additive_fill_buffer(mesh_osc, out);
+
     var n = vec_len(out);
     var i = 0;
     while (i < n) {
-        var mesh = f64_mul(f64_mul(additive_next_sample(mesh_osc), amp), 0.5);
+        var mesh = f64_mul(f64_mul(vec_get(out, i), amp), 0.5);
 
         var mesh_cycles = f64_add(mesh_a,
           f64_div(f64_mul(f64_from(base_pos + i - mesh_apos), mesh_freq), sr));

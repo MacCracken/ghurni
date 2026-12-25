@@ -330,11 +330,19 @@ store8(g + 23, 0);
 assert_eq(GhEvent_from_json_str(h), GH_ERR_INVALID_PARAMETER, "2.7.1 read this out of the next allocation");
 # That alone cannot prove the fix: an overrun can still end in a refusal. So place
 # each prefix against an unmapped page. Reading one byte past the NUL faults here.
-var PAGE = syscall(9, 0, 8192, 3, 0x22, 0 - 1, 0);
-syscall(10, PAGE + 4096, 4096, 0);
+# PAGE_END is the first address past the readable bytes.
+#ifdef CYRIUS_TARGET_AGNOS
+# agnos maps 2 MiB at a time and has no protection to set: map two and give one back.
+var PAGE_END = sys_mmap(0x400000) + 0x200000;
+sys_munmap(PAGE_END, 0x200000);
+#endif
+#ifndef CYRIUS_TARGET_AGNOS
+var PAGE_END = syscall(SYS_MMAP, 0, 8192, 3, 0x22, 0 - 1, 0) + 4096;
+syscall(SYS_MMAP, PAGE_END, 4096, 0, 0x32, 0 - 1, 0);   # MAP_FIXED, no access
+#endif
 # at_page_end(s, n) -- n bytes of s, NUL-terminated, ending against an unmapped page.
 fn at_page_end(s, n) {
-    var p = PAGE + 4096 - (n + 1);
+    var p = PAGE_END - (n + 1);
     memcpy(p, s, n);
     store8(p + n, 0);
     return p;
@@ -367,6 +375,8 @@ assert_eq(bad_event("{\"kind\":1.5,\"arg0\":0,\"arg1\":0}"), 1, "a float where a
 assert_eq(bad_event("{\"kind\":12x34,\"arg0\":0,\"arg1\":0}"), 1, "digits with a letter in them");
 assert_eq(bad_event("{\"kind\":1,\"arg0\":99999999999999999999,\"arg1\":0}"), 1, "past INT64_MAX");
 assert_eq(bad_event("{\"kind\":1,\"arg0\":-,\"arg1\":0}"), 1, "a bare sign");
+assert_eq(bad_event("{\"kind\":null,\"arg0\":0,\"arg1\":0}"), 1, "null for an integer");
+assert_eq(bad_event("{\"kind\":\"1\",\"arg0\":0,\"arg1\":0}"), 1, "a quoted integer");
 # event_ok(s) -- arg1 of the parsed event, or 0 if the parse failed.
 fn event_ok(s) { var e = GhEvent_from_json_str(s); if (ghurni_is_err(e) == 1) { return 0; } return GhEvent_arg1(e); }
 assert_eq(event_ok(" { \"arg1\" : 3 ,\n\"kind\":5,\t\"arg0\":2 } "), 3, "whitespace and member order are free");
@@ -440,4 +450,4 @@ assert_eq(
     "bad kind");
 
 var rc = assert_summary();
-syscall(60, rc);
+syscall(SYS_EXIT, rc);

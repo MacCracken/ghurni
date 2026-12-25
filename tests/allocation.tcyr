@@ -1,0 +1,388 @@
+# allocation.tcyr -- what ghurni asks of the allocator, and what it takes for granted (2.8.1).
+#
+# Two things the other suites cannot see:
+#   1. alloc() gives zeroed bytes from the global heap, but inside an alloc_push scope
+#      the bytes are the caller's allocator's, and an arena that was reset hands out what
+#      the last block left there. No sample and no JSON reader may depend on them.
+#   2. A one-shot's output buffer is allocated once, at the length asked for.
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/dsp.cyr"
+include "src/smooth.cyr"
+include "src/event.cyr"
+include "src/traits.cyr"
+include "src/engine.cyr"
+include "src/gear.cyr"
+include "src/motor.cyr"
+include "src/turbine.cyr"
+include "src/clock.cyr"
+include "src/transmission.cyr"
+include "src/differential.cyr"
+include "src/forced_induction.cyr"
+include "src/belt_drive.cyr"
+include "src/chain_drive.cyr"
+include "src/mixer.cyr"
+include "src/presets.cyr"
+
+alloc_init();
+var SR = f64_from(44100);
+var RPM = f64_from(2400);
+
+# ================================================================
+# An allocator that never hands out a clean byte: every block is filled with 0x41
+# first, and dirty_reset gives the same bytes out again. A word of 0x41 is an odd
+# integer, no pointer, and 2,261,634.5 as an f64, so a field left unset shows whichever
+# of those it is. (0xA5 did not serve: as an f64 it is about -1e-128, a load of nothing.)
+# ================================================================
+var DIRTY_BYTES = 0x4000000;   # 64 MiB, touched only as far as a case allocates
+var dirty_base = alloc(DIRTY_BYTES);
+var dirty_at = 0;
+
+# dirty_alloc(state, size) -- the next `size` bytes, all 0x41; 0 when it is full.
+fn dirty_alloc(state, size) {
+    if (size <= 0) { return 0; }
+    var n = (size + 15) & (0 - 16);
+    if (dirty_at + n > DIRTY_BYTES) { return 0; }
+    var p = dirty_base + dirty_at;
+    dirty_at = dirty_at + n;
+    memset(p, 0x41, n);
+    return p;
+}
+# dirty_realloc(...) -- a fresh block with the old bytes copied in.
+fn dirty_realloc(state, old, old_size, new_size) {
+    var p = dirty_alloc(state, new_size);
+    if (p == 0) { return 0; }
+    var keep = old_size;
+    if (new_size < keep) { keep = new_size; }
+    if (old != 0) { memcpy(p, old, keep); }
+    return p;
+}
+# dirty_free(...) -- keeps everything, as the global heap does.
+fn dirty_free(state, p) { return 0; }
+# dirty_reset(state) -- hand the same bytes out again.
+fn dirty_reset(state) { dirty_at = 0; return 0; }
+
+# ================================================================
+# FNV-1a over the 64-bit words of a result, a byte at a time.
+# ================================================================
+var hash = 0;
+# mix_word(v) -- fold the eight bytes of v into the hash.
+fn mix_word(v) {
+    for (var i = 0; i < 8; i = i + 1) {
+        hash = (hash ^ ((v >> (i * 8)) & 255)) * 0x100000001B3;
+    }
+    return 0;
+}
+# mix_vec(v) -- fold a vec's length and every element in; a code folds in as itself.
+fn mix_vec(v) {
+    if (v < GHURNI_MIN_VALID_PTR) { return mix_word(v); }
+    mix_word(vec_len(v));
+    for (var i = 0; i < vec_len(v); i = i + 1) { mix_word(vec_get(v, i)); }
+    return 0;
+}
+
+# ratios3() -- a three-gear ratio vec.
+fn ratios3() {
+    var r = vec_new();
+    vec_push(r, 3.5); vec_push(r, 1.9); vec_push(r, F64_ONE);
+    return r;
+}
+# make(kind) -- one synth of each kind.
+fn make(kind) {
+    if (kind == GH_KIND_ENGINE)           { return ghurni_engine_new(GH_ENGINE_HYBRID, 4, SR); }
+    if (kind == GH_KIND_GEAR)             { return ghurni_gear_new(32, GH_GEAR_STEEL, SR); }
+    if (kind == GH_KIND_MOTOR)            { return ghurni_motor_new(GH_MOTOR_DC_BRUSHED, 8, SR); }
+    if (kind == GH_KIND_TURBINE)          { return ghurni_turbine_new(12, f64_from(600), SR); }
+    if (kind == GH_KIND_CLOCK)            { return ghurni_clock_new(GH_CLOCK_WALL_CLOCK, SR); }
+    if (kind == GH_KIND_TRANSMISSION)     { return ghurni_transmission_new(ratios3(), 24, SR); }
+    if (kind == GH_KIND_DIFFERENTIAL)     { return ghurni_differential_new(41, 11, SR); }
+    if (kind == GH_KIND_FORCED_INDUCTION) {
+        return ghurni_forced_induction_new(GH_INDUCTION_TURBO, f64_from(2), 0.2, SR);
+    }
+    if (kind == GH_KIND_BELT_DRIVE)       { return ghurni_belt_drive_new(f64_from(120), 0.3, SR); }
+    return ghurni_chain_drive_new(110, 16, SR);
+}
+# one_shot(kind, s, duration) -- the synth's own synthesize, at one speed and load.
+fn one_shot(kind, s, duration) {
+    if (kind == GH_KIND_ENGINE)           { return ghurni_engine_synthesize(s, RPM, 0.6, duration); }
+    if (kind == GH_KIND_GEAR)             { return ghurni_gear_synthesize(s, RPM, duration); }
+    if (kind == GH_KIND_MOTOR)            { return ghurni_motor_synthesize(s, RPM, 0.6, duration); }
+    if (kind == GH_KIND_TURBINE)          { return ghurni_turbine_synthesize(s, RPM, duration); }
+    if (kind == GH_KIND_CLOCK)            { return ghurni_clock_synthesize(s, duration); }
+    if (kind == GH_KIND_TRANSMISSION)     { return ghurni_transmission_synthesize(s, RPM, duration); }
+    if (kind == GH_KIND_DIFFERENTIAL)     { return ghurni_differential_synthesize(s, RPM, duration); }
+    if (kind == GH_KIND_FORCED_INDUCTION) { return ghurni_forced_induction_synthesize(s, RPM, 0.6, duration); }
+    if (kind == GH_KIND_BELT_DRIVE)       { return ghurni_belt_drive_synthesize(s, RPM, duration); }
+    return ghurni_chain_drive_synthesize(s, RPM, duration);
+}
+
+# ================================================================
+# The cases. Each builds everything it uses, so all of it comes from the scope.
+# ================================================================
+# set_load(kind, s, load) -- load, on the six synths that take one.
+fn set_load(kind, s, load) {
+    if (kind == GH_KIND_ENGINE)           { ghurni_engine_set_load(s, load); }
+    if (kind == GH_KIND_GEAR)             { ghurni_gear_set_load(s, load); }
+    if (kind == GH_KIND_MOTOR)            { ghurni_motor_set_load(s, load); }
+    if (kind == GH_KIND_TRANSMISSION)     { ghurni_transmission_set_load(s, load); }
+    if (kind == GH_KIND_DIFFERENTIAL)     { ghurni_differential_set_load(s, load); }
+    if (kind == GH_KIND_FORCED_INDUCTION) { ghurni_forced_induction_set_load(s, load); }
+    return 0;
+}
+# case_synth(kind) -- construct, one block exactly as built, then stream through three
+# speeds while the load drops (the engine's decel pop), the gearbox shifts and the turbo
+# blows off, then a one-shot.
+fn case_synth(kind) {
+    var s = make(kind);
+    mix_word(ghurni_synth_rpm(kind, s));
+    mix_word(ghurni_synth_sample_rate(kind, s));
+    var out = ghurni_zeros(1500);
+    ghurni_synth_process_block(kind, s, out);
+    mix_vec(out);
+    for (var b = 0; b < 3; b = b + 1) {
+        ghurni_synth_set_rpm(kind, s, f64_from(900 + b * 1300));
+        var load = 0.9;
+        if (b == 2) { load = 0.1; }
+        set_load(kind, s, load);
+        if (kind == GH_KIND_TRANSMISSION) { ghurni_transmission_shift_to(s, b); }
+        if (kind == GH_KIND_FORCED_INDUCTION) { ghurni_forced_induction_trigger_bov(s); }
+        ghurni_synth_process_block(kind, s, out);
+        mix_vec(out);
+    }
+    mix_vec(one_shot(kind, s, 0.05));
+    return 0;
+}
+# case_events(n) -- an engine taking every event in turn, with its firing order set.
+fn case_events(n) {
+    var e = ghurni_preset_v8_muscle_car(SR);
+    ghurni_engine_set_rpm(e, f64_from(3000));
+    ghurni_engine_set_load(e, 0.8);
+    var out = ghurni_zeros(1024);
+    for (var k = 0; k < n; k = k + 1) {
+        ghurni_engine_trigger_event(e, ghurni_event_new(k, 0, 1));
+        ghurni_engine_process_block(e, out);
+        mix_vec(out);
+    }
+    return 0;
+}
+# case_mixer(n) -- all ten kinds in one mixer, stereo and mono, over uneven blocks.
+fn case_mixer(n) {
+    var m = ghurni_mixer_new();
+    for (var k = 0; k < n; k = k + 1) {
+        mix_word(ghurni_mixer_add_channel(m, ghurni_kind_name(k), k, make(k)));
+        # The first two channels keep the pan they were given.
+        if (k > 1) { ghurni_mixer_set_channel_pan(m, k, f64_div(f64_from(k - 5), f64_from(5))); }
+    }
+    ghurni_mixer_set_rpm(m, RPM);
+    var left = ghurni_zeros(700);
+    var right = ghurni_zeros(700);
+    ghurni_mixer_process_block_stereo(m, left, right);
+    mix_vec(left);
+    mix_vec(right);
+    var mono = ghurni_zeros(1100);
+    ghurni_mixer_process_block(m, mono);
+    mix_vec(mono);
+    return 0;
+}
+# case_json(n) -- each of the three JSON pairs, out and back.
+fn case_json(n) {
+    var sb = str_builder_new();
+    GhEvent_to_json(ghurni_event_new(n, 2, 3), sb);
+    var ev = GhEvent_from_json_str(str_cstr(str_builder_build(sb)));
+    mix_word(GhEvent_kind(ev)); mix_word(GhEvent_arg0(ev)); mix_word(GhEvent_arg1(ev));
+    sb = str_builder_new();
+    var sm = ghurni_smooth_new(f64_from(3), 0.02, SR);
+    ghurni_smooth_set_target(sm, f64_from(9));
+    ghurni_smooth_next_value(sm);
+    GhSmoothedParam_to_json(sm, sb);
+    var sm2 = GhSmoothedParam_from_json_str(str_cstr(str_builder_build(sb)));
+    mix_word(ghurni_smooth_current(sm2)); mix_word(ghurni_smooth_next_value(sm2));
+    sb = str_builder_new();
+    var dc = ghurni_dcblocker_new(SR);
+    ghurni_dcblocker_process(dc, 0.5);
+    GhDcBlocker_to_json(dc, sb);
+    mix_word(ghurni_dcblocker_process(GhDcBlocker_from_json_str(str_cstr(str_builder_build(sb))), 0.25));
+    return 0;
+}
+
+# run(f, arg) -- the hash of everything f(arg) renders.
+fn run(f, arg) {
+    hash = 0xCBF29CE484222325;
+    fncall1(f, arg);
+    return hash;
+}
+# same_bits(name, f, arg) -- f(arg) twice in a scope whose blocks arrive full of 0x41,
+# reset between the two, then on the global heap once the scope is popped and its bytes
+# overwritten: three equal hashes. The scope comes first, so anything built on first use
+# and kept in a global would be left pointing into it.
+fn same_bits(name, f, arg) {
+    dirty_at = 0;
+    var dirty = allocator_new(&dirty_alloc, &dirty_realloc, &dirty_free, &dirty_reset, 0);
+    assert_eq(alloc_push(dirty), 0, "the scope opens");
+    var first = run(f, arg);
+    assert_gt(alloc_scope_used(), 0, "its memory comes from the scope");
+    dirty_reset(0);
+    var second = run(f, arg);
+    alloc_pop();
+    memset(dirty_base, 0x43, dirty_at);
+    var heap = run(f, arg);
+    assert_eq(first, heap, name);
+    assert_eq(second, heap, "and again after a reset");
+    return 0;
+}
+
+test_group("no result depends on what fresh memory holds");
+var kk = 0;
+while (kk < GHURNI_KIND_COUNT) {
+    same_bits(ghurni_kind_name(kk), &case_synth, kk);
+    kk = kk + 1;
+}
+same_bits("every event on a V8", &case_events, 10);
+same_bits("ten channels, stereo then mono", &case_mixer, GHURNI_KIND_COUNT);
+same_bits("the three JSON pairs", &case_json, 5);
+
+# ================================================================
+test_group("a one-shot allocates its output once, at its length");
+# Through 2.8.0 the output grew by vec_push: 2,205 samples kept 65,432 bytes on cyrius
+# 6.7.18, and 32,792 since 6.7.21 grows the top block in place. The sizes below are one
+# past a power of two, where that rounding costs the most.
+var SHORT = f64_div(f64_from(2049), SR);
+kk = 0;
+while (kk < GHURNI_KIND_COUNT) {
+    var s = make(kk);
+    var first = one_shot(kk, s, SHORT);   # anything built on first use is out of the way
+    var before = alloc_used();
+    var out = one_shot(kk, s, SHORT);
+    var kept = alloc_used() - before;
+    assert_eq(vec_len(out), vec_len(first), ghurni_kind_name(kk));
+    assert_gte(kept, vec_len(out) * 8, "all of it is there");
+    assert_lt(kept, vec_len(out) * 8 + 512, "and little else");
+    kk = kk + 1;
+}
+
+test_group("a mixer channel's scratch is allocated once, at the first block's length");
+var mm = ghurni_mixer_new();
+ghurni_mixer_add_channel(mm, "gear", GH_KIND_GEAR, make(GH_KIND_GEAR));
+var mo = ghurni_zeros(2049);
+var mu = alloc_used();
+ghurni_mixer_process_block(mm, mo);
+assert_gte(alloc_used() - mu, 2049 * 8, "the first block makes it");
+assert_lt(alloc_used() - mu, 2049 * 8 + 512, "and nothing much beside it");
+mu = alloc_used();
+ghurni_mixer_process_block(mm, mo);
+assert_eq(alloc_used() - mu, 0, "the second block reuses it");
+var mlong = ghurni_zeros(3000);
+ghurni_mixer_process_block(mm, mlong);
+var mlong_u = alloc_used();
+ghurni_mixer_process_block(mm, mo);
+ghurni_mixer_process_block(mm, mlong);
+assert_eq(alloc_used() - mlong_u, 0, "and a longer one, once it has grown to it");
+
+test_group("one-shots in a scope, reset after each, from a synth built before it");
+# The integration guide's loop, against the same synth with no scope.
+var inside = make(GH_KIND_GEAR);
+var outside = make(GH_KIND_GEAR);
+var scratch = arena_allocator(0x5000);   # 20 KiB: one one-shot of 2,205 samples, not two
+var scoped = 0;
+var plain = 0;
+hash = 0xCBF29CE484222325;
+for (var j = 0; j < 20; j = j + 1) {
+    assert_eq(alloc_push(scratch), 0, "the scope opens");
+    mix_vec(ghurni_gear_synthesize(inside, f64_from(900 + j * 100), 0.05));
+    alloc_pop();
+    reset_via(scratch);
+}
+scoped = hash;
+hash = 0xCBF29CE484222325;
+for (var j = 0; j < 20; j = j + 1) {
+    mix_vec(ghurni_gear_synthesize(outside, f64_from(900 + j * 100), 0.05));
+}
+plain = hash;
+assert_eq(scoped, plain, "the same bits, twenty times over");
+
+test_group("a mixer built before a scope allocates nothing in it, once every channel has played");
+# The integration guide's rule for a mixer. The scoped mixer and its twin get the same
+# calls. The arena is filled with 0x41 after each reset, so a buffer left in it shows.
+# play_scoped(m, al, out) -- one block of m inside a scope of al, which is then reset and
+# overwritten. Returns what the block allocated there.
+fn play_scoped(m, al, out) {
+    if (alloc_push(al) != 0) { return 0 - 1; }
+    ghurni_mixer_process_block(m, out);
+    var used = alloc_scope_used();
+    alloc_pop();
+    reset_via(al);
+    if (alloc_push(al) != 0) { return 0 - 1; }
+    var fill = alloc(0x8000);
+    if (fill != 0) { memset(fill, 0x41, 0x8000); }
+    alloc_pop();
+    reset_via(al);
+    return used;
+}
+var kept_mix = ghurni_mixer_new();
+var twin_mix = ghurni_mixer_new();
+kk = 0;
+while (kk < GHURNI_KIND_COUNT) {
+    ghurni_mixer_add_channel(kept_mix, ghurni_kind_name(kk), kk, make(kk));
+    ghurni_mixer_add_channel(twin_mix, ghurni_kind_name(kk), kk, make(kk));
+    kk = kk + 1;
+}
+ghurni_mixer_set_rpm(kept_mix, RPM);
+ghurni_mixer_set_rpm(twin_mix, RPM);
+var blk = ghurni_zeros(1024);
+var twin_blk = ghurni_zeros(1024);
+ghurni_mixer_process_block(kept_mix, blk);
+ghurni_mixer_process_block(twin_mix, twin_blk);
+var mix_arena = arena_allocator(0x10000);   # 64 KiB, and one chunk of it is enough
+for (var j = 0; j < 6; j = j + 1) {
+    # A different channel is muted each time, and the one before it plays again.
+    ghurni_mixer_set_channel_muted(kept_mix, j, 1);
+    ghurni_mixer_set_channel_muted(twin_mix, j, 1);
+    if (j > 0) {
+        ghurni_mixer_set_channel_muted(kept_mix, j - 1, 0);
+        ghurni_mixer_set_channel_muted(twin_mix, j - 1, 0);
+    }
+    assert_eq(play_scoped(kept_mix, mix_arena, blk), 0, "nothing comes from the scope");
+    ghurni_mixer_process_block(twin_mix, twin_blk);
+    hash = 0xCBF29CE484222325;
+    mix_vec(blk);
+    var got = hash;
+    hash = 0xCBF29CE484222325;
+    mix_vec(twin_blk);
+    assert_eq(got, hash, "and the bits are those of a mixer with no scope");
+}
+# The channel that sat the first block out is why the guide says to mute none in it.
+var late_mix = ghurni_mixer_new();
+ghurni_mixer_add_channel(late_mix, "gear", GH_KIND_GEAR, make(GH_KIND_GEAR));
+ghurni_mixer_set_channel_muted(late_mix, 0, 1);
+ghurni_mixer_process_block(late_mix, blk);
+var late_ch = vec_get(GhMixer_channels(late_mix), 0);
+assert_eq(GhMixerChannel_scratch(late_ch), 0, "a channel muted from the start has no buffer yet");
+ghurni_mixer_set_channel_muted(late_mix, 0, 0);
+var late_used = alloc_used();
+ghurni_mixer_process_block(late_mix, blk);
+assert_gte(alloc_used() - late_used, 1024 * 8, "it is made by the first block that plays it");
+
+test_group("ghurni_zeros at its edges");
+assert_eq(vec_len(ghurni_zeros(0 - 1)), 0, "a negative count is empty, not a refusal");
+assert_eq(vec_len(ghurni_zeros(0x8000000000000000)), 0, "INT64_MIN too");
+assert_eq(vec_len(ghurni_zeros(0)), 0, "zero is empty");
+var ez = ghurni_zeros(0);
+vec_push(ez, 7);
+assert_eq(vec_get(ez, 0), 7, "and an empty one can grow");
+var lens = vec_new();
+vec_push(lens, 1); vec_push(lens, 16); vec_push(lens, 17); vec_push(lens, 4097);
+dirty_at = 0;
+alloc_push(allocator_new(&dirty_alloc, &dirty_realloc, &dirty_free, &dirty_reset, 0));
+var li = 0;
+while (li < vec_len(lens)) {
+    var z = ghurni_zeros(vec_get(lens, li));
+    var nonzero = 0;
+    for (var i = 0; i < vec_len(z); i = i + 1) { if (vec_get(z, i) != 0) { nonzero = nonzero + 1; } }
+    assert_eq(vec_len(z), vec_get(lens, li), "the length asked for");
+    assert_eq(nonzero, 0, "all of it zero, in dirty memory too");
+    li = li + 1;
+}
+alloc_pop();
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

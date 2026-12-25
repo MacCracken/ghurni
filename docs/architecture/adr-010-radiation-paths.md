@@ -154,7 +154,7 @@ free-field value the duct is technically more correct and audibly a hiss.
   Against a 22.68 µs realtime budget that is about 0.1%.
 - 640 assertions across 10 suites, up from 633.
 - **14 new public symbols** (8 `GHURNI_DUCT_*` constants, 3 fields and their
-  accessors). Cyrius has no visibility control, so struct fields are public API.
+  accessors). ghurni hides none of its accessors, so struct fields are public API.
 - Memory: a 2048-slot delay line is 16 KB per `GhEngine`, allocated
   unconditionally including for HYBRID where the duct is silent. Sizing it from
   `exhaust_resonance` at construction is **not** safe, because the parameter is

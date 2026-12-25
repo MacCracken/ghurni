@@ -26,8 +26,7 @@
 # ================================================================
 # GhTransmission. Accessor fields carry a mix of ints, f64 bit patterns, and
 # heap pointers (vecs / smoother / dc blocker / naad objects), all i64-wide.
-# NOTE: struct bodies must NOT contain inline `#` comments (parser limitation);
-# field roles are documented here instead:
+# Field roles:
 #   ratios(vec<f64> gear ratios, index 0 = 1st gear)
 #   output_teeth(int 8..64, teeth on the output gear -> mesh frequency)
 #   current_gear(int, 0-indexed) sample_rate(f64) rpm(f64) load(f64 0..1)
@@ -250,8 +249,7 @@ fn ghurni_transmission_process_block(self, out) {
         var tx_sum = f64_add(mesh, f64_add(synchro, hiss));
         vec_set(out, i, f64_mul(tx_sum, tx_gain));
 
-        # Nothing INSIDE this module reads sample_position, but Cyrius has no visibility
-        # control, so the
+        # Nothing INSIDE this module reads sample_position, but the
         # #derive(accessors) pair is public API, and it returns a meaningful value: the
         # number of samples this synth has rendered. Deleting the write would make a
         # legitimate consumer read return 0 forever, and deleting the accessor would be a
