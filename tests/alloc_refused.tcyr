@@ -5,8 +5,8 @@
 # result unchecked, on the old premise that it "never errors", so a refusal there
 # built a synth holding -6 as its noise generator, which then faulted at its first
 # render. Each constructor now passes the code on, as it already did for every other
-# naad constructor. ghurni still adds no checks on its own allocations: ADR-011's
-# fail-stop decision stands, and is about those.
+# naad constructor. Since 2.8.2 ghurni builds that generator itself, with the same
+# requests, and reports a refusal of any of them (ADR-013, tests/allocator.tcyr).
 #
 # This suite replaces the stdlib `alloc`, as naad's own alloc_refused suite does:
 # cycc keeps the last definition of a function, so the `alloc` below serves every
@@ -17,8 +17,10 @@
 # Nothing is written down: noise_new's own request pattern is logged, then found
 # inside each constructor's log, and exactly that request is refused.
 #
-# The last group (2.8.1) holds ADR-011's side of it: a `synthesize` whose output buffer
-# is refused must stop, because naad_vec_zeros answers 0 and a 0 reads as success.
+# The last group (2.8.1) is about the output buffer: a `synthesize` must never hand back
+# the 0 of a refused one, which reads as success. Until 2.8.2 it ended the process there,
+# and this group expected that. It returns an error now (ADR-013). ghurni_zeros has no
+# error to return, and still stops.
 include "src/error.cyr"
 include "src/logging.cyr"
 include "src/dsp.cyr"
@@ -198,7 +200,8 @@ fn child(f, n) {
 }
 # late(n) -- a gear one-shot whose nth request from here on is refused (0: none is).
 # The gear is built first, so the only requests are the output buffer's.
-# 0 = rendered, 7 = the render came back as a 0, which ghurni_is_err reads as success.
+# 0 = rendered, 7 = the render came back as a 0, which ghurni_is_err reads as success,
+# 8 = GH_ERR_SYNTHESIS_FAILED.
 fn late(n) {
     var g = build(GH_KIND_GEAR);
     FI_COUNT = 0;
@@ -207,12 +210,24 @@ fn late(n) {
     var out = ghurni_gear_synthesize(g, f64_from(1500), 0.05);
     FI_ARMED = 0;
     if (out == 0) { return 7; }
-    if (ghurni_is_err(out) == 1) { return 8; }
+    if (out == GH_ERR_SYNTHESIS_FAILED) { return 8; }
+    if (ghurni_is_err(out) == 1) { return 10; }
     if (vec_len(out) != 2205) { return 9; }
     return 0;
 }
+# late_zeros(n) -- ghurni_zeros with its nth request refused: 0 = it came back with a buffer,
+# 7 = with a 0.
+fn late_zeros(n) {
+    FI_COUNT = 0;
+    FI_N = n;
+    FI_ARMED = 1;
+    var out = ghurni_zeros(2205);
+    FI_ARMED = 0;
+    if (out == 0) { return 7; }
+    return 0;
+}
 
-test_group("a refused output buffer stops the process, and is never a 0 that reads as success");
+test_group("a refused output buffer is an error, and never a 0 that reads as success");
 var plain = child(&late, 0);
 var forks = 1;
 #ifdef CYRIUS_TARGET_AGNOS
@@ -231,7 +246,8 @@ var late_requests = FI_LOGN;
 assert_gte(late_requests, 2, "the buffer takes a header and storage at least");
 var ln = 1;
 while ((forks == 1) && (ln <= late_requests)) {
-    assert_eq(child(&late, ln), STOPPED, "refused at this request, it stops");
+    assert_eq(child(&late, ln), 8, "refused at this request, it says so");
+    assert_eq(child(&late_zeros, ln), STOPPED, "and ghurni_zeros, which cannot, stops");
     ln = ln + 1;
 }
 

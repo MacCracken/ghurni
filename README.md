@@ -77,13 +77,17 @@ pointer (success) or a negative `GH_ERR_*` code, distinguished by
 |------|---------|
 | `GH_ERR_NONE` (0) | success |
 | `GH_ERR_INVALID_PARAMETER` (−1) | a parameter is out of range |
-| `GH_ERR_SYNTHESIS_FAILED` (−2) | a naad backend object failed to construct |
+| `GH_ERR_SYNTHESIS_FAILED` (−2) | a naad backend object failed to construct, or an allocation was refused |
 | `GH_ERR_COMPUTATION` (−3) | a computation produced an invalid result |
 
 `ghurni_err_name(code)` gives the diagnostic string. Always check
 `ghurni_is_err` on a constructor result before using it. The mixer refuses a failed
 constructor's result, but a synth's own methods do not check their handle, so passing
 one there faults ([SECURITY.md](SECURITY.md#known-limitations)).
+
+Every constructor has a form with `_a` that takes its memory from an `Allocator` of yours, so
+that it can be given back
+([integration guide](docs/development/integration-guide.md#memory-that-can-be-given-back)).
 
 ## Performance
 

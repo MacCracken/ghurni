@@ -125,8 +125,9 @@ fn ghurni_synth_sample_rate(kind, synth) {
 
 # ================================================================
 # GhMixerChannel: name(cstring ptr) gain(f64) pan(f64) muted(int 0/1)
-# kind(GH_KIND_*) synth(ptr) scratch(vec<f64> or 0). GhMixer: channels(vec of
-# GhMixerChannel ptrs) master_gain(f64).
+# kind(GH_KIND_*) synth(ptr) scratch(vec<f64> or 0) allocator(the mixer's).
+# GhMixer: channels(vec of GhMixerChannel ptrs) master_gain(f64) allocator(the
+# Allocator that channels, their names and their scratch come from).
 # ================================================================
 #derive(accessors)
 struct GhMixerChannel {
@@ -137,26 +138,40 @@ struct GhMixerChannel {
     kind;
     synth;
     scratch;
+    allocator;
 }
 
 #derive(accessors)
 struct GhMixer {
     channels;
     master_gain;
+    allocator;
 }
 
 # new() -- empty mixer, unity master gain.
 #must_use
 fn ghurni_mixer_new() {
-    var m = alloc(sizeof(GhMixer));
-    GhMixer_set_channels(m, vec_new());
+    return _ghurni_or_stop(ghurni_mixer_new_a(default_alloc()));
+}
+
+# new_a(al) -- a mixer with all its memory from the Allocator `al`: its channels, the
+# copies of their names, and the buffer each channel gets with the first block it plays
+# in. The synths keep to their own. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left.
+#must_use
+fn ghurni_mixer_new_a(al) {
+    var channels = vec_new_a(al);
+    var m = alloc_via(al, sizeof(GhMixer));
+    if ((channels == 0) || (m == 0)) { return _ghurni_refused(); }
+    GhMixer_set_channels(m, channels);
     GhMixer_set_master_gain(m, F64_ONE);
+    GhMixer_set_allocator(m, al);
     return m;
 }
 
 # add_channel(name, kind, synth) -- append a channel (gain 1, pan 0, unmuted),
 # return its index. (Rust took a Box<dyn Synthesizer>; the port takes the
-# (kind, synth) pair.)
+# (kind, synth) pair.) GH_ERR_SYNTHESIS_FAILED, and no new channel, when the mixer's
+# Allocator has nothing left.
 fn ghurni_mixer_add_channel(m, name, kind, synth) {
     if (synth < GHURNI_MIN_VALID_PTR) {
         ghurni_log_warn("ghurni: mixer add_channel rejected a failed/absent synthesizer");
@@ -182,13 +197,16 @@ fn ghurni_mixer_add_channel(m, name, kind, synth) {
     }
     # The name is copied, as Rust's String was, so reusing the caller's buffer
     # cannot rename a channel. A null name is still accepted.
+    var al = GhMixer_allocator(m);
     var stored_name = name;
     if (name >= GHURNI_MIN_VALID_PTR) {
         var name_len = strlen(name);
-        stored_name = alloc(name_len + 1);
+        stored_name = alloc_via(al, name_len + 1);
+        if (stored_name == 0) { return _ghurni_refused(); }
         memcpy(stored_name, name, name_len + 1);
     }
-    var ch = alloc(sizeof(GhMixerChannel));
+    var ch = alloc_via(al, sizeof(GhMixerChannel));
+    if (ch == 0) { return _ghurni_refused(); }
     GhMixerChannel_set_name(ch, stored_name);
     GhMixerChannel_set_gain(ch, F64_ONE);
     GhMixerChannel_set_pan(ch, 0);
@@ -196,7 +214,8 @@ fn ghurni_mixer_add_channel(m, name, kind, synth) {
     GhMixerChannel_set_kind(ch, kind);
     GhMixerChannel_set_synth(ch, synth);
     GhMixerChannel_set_scratch(ch, 0);
-    vec_push(channels, ch);
+    GhMixerChannel_set_allocator(ch, al);
+    if (vec_push_a(al, channels, ch) < 0) { return _ghurni_refused(); }
     return idx;
 }
 
@@ -272,16 +291,22 @@ fn ghurni_mixer_channel_count(m) {
 # capacity. Rebuilding on a size change instead (2.0.2 to 2.7.1) leaked the whole
 # buffer every time the block size moved, because this library never frees: about
 # 100 KB per round with ten channels on alternating sizes.
+#
+# It comes from the mixer's Allocator, at the first block and when a longer one comes.
+# GH_ERR_SYNTHESIS_FAILED when that has nothing left.
 #must_use
 fn ghurni_mixer_channel_scratch(ch, len) {
     if ((ch < GHURNI_MIN_VALID_PTR) || (len < 0)) { return GH_ERR_INVALID_PARAMETER; }
     var v = GhMixerChannel_scratch(ch);
+    var al = GhMixerChannel_allocator(ch);
     if (v == 0) {
-        v = ghurni_zeros(len);   # sized once (2.8.1); a longer block later grows it
+        v = ghurni_zeros_a(al, len);   # sized once (2.8.1); a longer block later grows it
+        if (v == 0) { return _ghurni_refused(); }
         GhMixerChannel_set_scratch(ch, v);
     }
     vec_truncate(v, len);
-    while (vec_len(v) < len) { vec_push(v, 0); }
+    if (vec_reserve_a(al, v, len - vec_len(v)) < 0) { return _ghurni_refused(); }
+    while (vec_len(v) < len) { vec_push(v, 0); }   # it has the room
     var z = 0;
     while (z < len) { vec_set(v, z, 0); z = z + 1; }
     return v;
@@ -291,6 +316,9 @@ fn ghurni_mixer_channel_scratch(ch, len) {
 # first `len` samples of `left`, and of `right` through the equal-power pan law
 # when `right` is a vec; `right` = 0 mixes mono. ONE channel loop for both paths
 # (2.8.0): mono and stereo used to carry separate copies of it.
+#
+# A channel whose buffer is refused stays out of the block, and the others play. The
+# answer is then GH_ERR_SYNTHESIS_FAILED.
 fn ghurni_mixer_mix(m, left, right, len) {
     var z = 0;
     while (z < len) {
@@ -299,6 +327,7 @@ fn ghurni_mixer_mix(m, left, right, len) {
         z = z + 1;
     }
 
+    var status = GH_ERR_NONE;
     var master = GhMixer_master_gain(m);
     var channels = GhMixer_channels(m);
     var nc = vec_len(channels);
@@ -307,6 +336,11 @@ fn ghurni_mixer_mix(m, left, right, len) {
         var ch = vec_get(channels, ci);
         if ((GhMixerChannel_muted(ch) == 0) && (GhMixerChannel_synth(ch) != 0)) {
             var scratch = ghurni_mixer_channel_scratch(ch, len);
+            if (ghurni_is_err(scratch) == 1) {
+                status = scratch;
+                ci = ci + 1;
+                continue;
+            }
             ghurni_synth_process_block(GhMixerChannel_kind(ch), GhMixerChannel_synth(ch), scratch);
             var gain = f64_mul(GhMixerChannel_gain(ch), master);
             var i = 0;
@@ -331,7 +365,7 @@ fn ghurni_mixer_mix(m, left, right, len) {
         }
         ci = ci + 1;
     }
-    return 0;
+    return status;
 }
 
 # process_block(out) -- render + sum all unmuted channels into mono `out`.

@@ -5,6 +5,78 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.2] - 2026-12-31
+
+**Memory that can be given back: every constructor takes an `Allocator`, if you hand it one.**
+A game builds a synth for every engine that somebody comes near to, and `alloc()` keeps all of
+them until the program ends. kiran filed that
+([issue](docs/development/issues/2026-12-30-constructors-that-take-an-allocator.md)).
+
+**The audio is byte-identical to 2.8.1 on x86_64**: 2,110,560 samples of all ten synths at four
+rates, the twelve presets and the mixer match, and no golden moved. No pin moves, and no
+existing function changes its name or arguments.
+
+This patch adds public names, which the roadmap keeps for a minor. The maintainer releases
+every repair that kiran asked for as a patch.
+
+### Added
+
+- **Forms that take an `Allocator`**, `..._a(al, ...)` as in the stdlib and hisab
+  ([ADR-013](docs/architecture/adr-013-an-allocator-in-the-constructors.md)):
+  - `ghurni_engine_new_a`, `_gear_`, `_motor_`, `_turbine_`, `_clock_`, `_transmission_`,
+    `_differential_`, `_forced_induction_`, `_belt_drive_` and `_chain_drive_new_a`;
+  - the twelve `ghurni_preset_*_a`;
+  - `ghurni_mixer_new_a`, `ghurni_event_new_a`, `ghurni_smooth_new_a`, `ghurni_dcblocker_new_a`,
+    `ghurni_additive_new_a`, `ghurni_zeros_a`, `ghurni_vec_copy_a` and
+    `ghurni_engine_compute_even_firing_a`.
+- **Everything comes from `al`**, naad's parts included, and what is needed later too: the output
+  of a synth's one-shots, and a mixer's channels, names and buffers. Nothing is held in a global,
+  so threads can build side by side. `alloc_push` refuses once a program has started a thread.
+  These don't mind. The names without `_a` pass `default_alloc()`, so an `alloc_push` scope
+  works as before.
+
+  ```cyrius
+  var arena = arena_allocator(0x10000);
+  var engine = ghurni_engine_new_a(arena, GH_ENGINE_DIESEL, 6, rate);
+  # ... play it ...
+  reset_via(arena);    # the engine is gone, and its memory is back
+  ```
+- `tests/allocator.tcyr`, 358 assertions. Each of the ten synths, the presets, an engine with
+  events and a mixer of twenty channels gives the bits of the form without `_a`, out of memory
+  full of stale bytes, while `alloc_used()` stands still. Then each request is refused in turn,
+  alone and with all after it: an error every time. And each part that ghurni builds in naad's
+  place is held to naad's own, word for word.
+
+### Changed
+
+- **A refused allocation is an error, where it ended the process.** Synth constructors, presets,
+  one-shots, `ghurni_mixer_add_channel` and `ghurni_mixer_process_block` and `_stereo` return
+  `GH_ERR_SYNTHESIS_FAILED`. In a block, a channel that gets no buffer stays out and the others
+  play. `ghurni_smooth_new`, `ghurni_dcblocker_new`, `ghurni_event_new`, `ghurni_mixer_new`,
+  `ghurni_zeros`, `ghurni_vec_copy` and `ghurni_engine_compute_even_firing` have no error to
+  return and still end it. ADR-013 replaces ADR-011's decision for the first ones.
+- **`tests/alloc_refused.tcyr` expects that error** from a one-shot whose buffer is refused. It
+  expected the process to end. It still holds `ghurni_zeros` to that.
+- **ghurni builds naad's noise generator, filter, oscillator, LFO, delay line and additive synth
+  itself**, because naad's constructors only know `alloc()`. naad has an issue for forms of its
+  own, and with those the copies go.
+- Every synth, `GhMixer` and `GhMixerChannel` has a new last field, `allocator`.
+- **What the bundle needs**: naad 2.3.4 or newer, for `NAAD_ERR_ALLOCATION`, and cyrius 6.7.21 or
+  newer, for the stdlib's `vec_with_capacity_a`. It was naad 2.3.2 and an older cyrius. The set
+  this project pins needs 6.7.23 anyway.
+- A one-shot's buffer takes 128 bytes less.
+
+### Verified
+
+- 19 suites, 1,642 assertions, on x86_64 and on aarch64 under qemu. `allocator` and `goldens` pass on
+  Windows under wine, `allocator` and `allocation` under mirshi for agnos. The fuzz harness passes its
+  2,902 checks, with poisoned allocations too.
+- With any one of 172 uses of `al`, or checks of what it gave, taken back, `tests/allocator.tcyr` fails.
+
+### Not covered
+
+- The three JSON loaders still take their 24 bytes from `alloc()`.
+
 ## [2.8.1] - 2026-12-24
 
 **Cyrius 6.7.24, about half the time per sample, and one-shots that allocate once.** No

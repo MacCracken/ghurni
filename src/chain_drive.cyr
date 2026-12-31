@@ -35,6 +35,8 @@
 #   lap_anchor_period(f64 engagement period in samples, 0 = none yet) -- the
 #     chain's ANCHORED phase (2.8.0, ADR-012). Both the engagement and the lap
 #     phase derive from it, re-anchored whenever the period changes.
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # ================================================================
 #derive(accessors)
 struct GhChainDrive {
@@ -50,6 +52,7 @@ struct GhChainDrive {
     lap_anchor;
     lap_anchor_pos;
     lap_anchor_period;
+    allocator;
 }
 
 # new(links, sprocket_teeth, sample_rate) -> ptr or GH_ERR_*.
@@ -59,6 +62,13 @@ struct GhChainDrive {
 # accepted and will simply sound unusual.
 #must_use
 fn ghurni_chain_drive_new(links, sprocket_teeth, sample_rate) {
+    return ghurni_chain_drive_new_a(default_alloc(), links, sprocket_teeth, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_chain_drive_new_a(al, links, sprocket_teeth, sample_rate) {
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
 
@@ -72,24 +82,31 @@ fn ghurni_chain_drive_new(links, sprocket_teeth, sample_rate) {
     var nyq = f64_mul(sample_rate, 0.49);
 
     # naad backend: white noise + band-pass impact filter (3 kHz, q=3).
-    var noise = noise_new(NOISE_WHITE, lk * 17 + st);
+    var noise = _ghurni_noise_new_a(al, NOISE_WHITE, lk * 17 + st);
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
-    var impact_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, f64_min(f64_from(3000), nyq), f64_from(3));
+    var impact_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate,
+      f64_min(f64_from(3000), nyq), f64_from(3));
     if (ghurni_is_err(impact_filter) == 1) { return ghurni_map_naad_error(impact_filter); }
 
-    var self = alloc(sizeof(GhChainDrive));
+    var smooth_rpm = ghurni_smooth_new_a(al, 0, 0.03, sample_rate);
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var self = alloc_via(al, sizeof(GhChainDrive));
+    if (self == 0) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_rpm) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(dc_blocker) == 1) { return _ghurni_refused(); }
     GhChainDrive_set_links(self, lk);
     GhChainDrive_set_sprocket_teeth(self, st);
     GhChainDrive_set_sample_rate(self, sample_rate);
     GhChainDrive_set_rpm(self, 0);
     GhChainDrive_set_sample_position(self, 0);
-    GhChainDrive_set_smooth_rpm(self, ghurni_smooth_new(0, 0.03, sample_rate));
-    GhChainDrive_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhChainDrive_set_smooth_rpm(self, smooth_rpm);
+    GhChainDrive_set_dc_blocker(self, dc_blocker);
     GhChainDrive_set_noise_gen(self, noise);
     GhChainDrive_set_impact_filter(self, impact_filter);
     GhChainDrive_set_lap_anchor(self, 0);
     GhChainDrive_set_lap_anchor_pos(self, 0);
     GhChainDrive_set_lap_anchor_period(self, 0);
+    GhChainDrive_set_allocator(self, al);
     return self;
 }
 
@@ -112,7 +129,8 @@ fn ghurni_chain_drive_synthesize(self, rpm, duration) {
     var n = ghurni_sample_count(GhChainDrive_sample_rate(self), duration);
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_chain_drive_set_rpm(self, rpm);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhChainDrive_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_chain_drive_process_block(self, out);
     return out;
 }

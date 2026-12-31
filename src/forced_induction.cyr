@@ -64,6 +64,8 @@ fn ghurni_inductiontype_from_name(s) {
 #   spool_rpm(ptr GhSmoothedParam) dc_blocker(ptr GhDcBlocker)
 #   whine_osc(ptr naad Oscillator) noise_gen(ptr naad NoiseGenerator)
 #   bov_filter(ptr naad BiquadFilter)
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # ================================================================
 #derive(accessors)
 struct GhForcedInduction {
@@ -81,6 +83,7 @@ struct GhForcedInduction {
     whine_osc;
     noise_gen;
     bov_filter;
+    allocator;
 }
 
 # new(induction_type, drive_ratio, spool_inertia, sample_rate) -> ptr or GH_ERR_*.
@@ -88,6 +91,13 @@ struct GhForcedInduction {
 # is forced to 0.01 (near-instant response) for a supercharger.
 #must_use
 fn ghurni_forced_induction_new(induction_type, drive_ratio, spool_inertia, sample_rate) {
+    return ghurni_forced_induction_new_a(default_alloc(), induction_type, drive_ratio, spool_inertia, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_forced_induction_new_a(al, induction_type, drive_ratio, spool_inertia, sample_rate) {
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
     if ((induction_type < GH_INDUCTION_TURBO) || (induction_type > GH_INDUCTION_SUPERCHARGER)) {
@@ -108,7 +118,7 @@ fn ghurni_forced_induction_new(induction_type, drive_ratio, spool_inertia, sampl
 
     # naad backend: saw whine oscillator + white noise + band-pass BOV filter.
     # Built under Nyquist (2.8.0): at 100 Hz fixed, the constructor failed at 200 Hz.
-    var whine_osc = osc_new(WAVEFORM_SAW, ghurni_below_nyquist(f64_from(100), sample_rate), sample_rate);
+    var whine_osc = _ghurni_osc_new_a(al, WAVEFORM_SAW, ghurni_below_nyquist(f64_from(100), sample_rate), sample_rate);
     if (ghurni_is_err(whine_osc) == 1) { return ghurni_map_naad_error(whine_osc); }
     # Seed: the oracle uses `induction_type as u32 * 777 + drive_ratio.to_bits()`
     # (rust-old/src/forced_induction.rs:95). The port derives a behavioural
@@ -118,14 +128,19 @@ fn ghurni_forced_induction_new(induction_type, drive_ratio, spool_inertia, sampl
     # so every Turbo shared one bit-identical hiss and two layered turbos summed
     # coherently instead of decorrelating. x1000 keeps the clamped 0.5..10 ratio
     # distinguishable to three decimals.
-    var noise = noise_new(NOISE_WHITE, induction_type * 777 + f64_to(f64_mul(ratio, f64_from(1000))));
+    var noise = _ghurni_noise_new_a(al, NOISE_WHITE, induction_type * 777 + f64_to(f64_mul(ratio, f64_from(1000))));
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
     # Held under Nyquist (2.8.0): at 2 kHz fixed, the constructor failed at 4 kHz.
-    var bov_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate,
+    var bov_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate,
       ghurni_below_nyquist(f64_from(2000), sample_rate), f64_from(2));
     if (ghurni_is_err(bov_filter) == 1) { return ghurni_map_naad_error(bov_filter); }
 
-    var self = alloc(sizeof(GhForcedInduction));
+    var spool_rpm = ghurni_smooth_new_a(al, 0, inertia, sample_rate);
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var self = alloc_via(al, sizeof(GhForcedInduction));
+    if (self == 0) { return _ghurni_refused(); }
+    if (ghurni_is_err(spool_rpm) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(dc_blocker) == 1) { return _ghurni_refused(); }
     GhForcedInduction_set_induction_type(self, induction_type);
     GhForcedInduction_set_drive_ratio(self, ratio);
     GhForcedInduction_set_spool_inertia(self, inertia);
@@ -135,11 +150,12 @@ fn ghurni_forced_induction_new(induction_type, drive_ratio, spool_inertia, sampl
     GhForcedInduction_set_bov_active(self, 0);
     GhForcedInduction_set_bov_remaining(self, 0);
     GhForcedInduction_set_sample_position(self, 0);
-    GhForcedInduction_set_spool_rpm(self, ghurni_smooth_new(0, inertia, sample_rate));
-    GhForcedInduction_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhForcedInduction_set_spool_rpm(self, spool_rpm);
+    GhForcedInduction_set_dc_blocker(self, dc_blocker);
     GhForcedInduction_set_whine_osc(self, whine_osc);
     GhForcedInduction_set_noise_gen(self, noise);
     GhForcedInduction_set_bov_filter(self, bov_filter);
+    GhForcedInduction_set_allocator(self, al);
     return self;
 }
 
@@ -186,7 +202,8 @@ fn ghurni_forced_induction_synthesize(self, rpm, load, duration) {
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_forced_induction_set_rpm(self, rpm);
     ghurni_forced_induction_set_load(self, load);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhForcedInduction_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_forced_induction_process_block(self, out);
     return out;
 }

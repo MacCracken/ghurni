@@ -30,6 +30,8 @@
 #   sample_position(int) dc_blocker(ptr GhDcBlocker)
 #   blade_synth(ptr naad AdditiveSynth) duct_osc(ptr naad Oscillator, 0 if none)
 #   noise_gen(ptr naad NoiseGenerator) whoosh_lfo(ptr naad Lfo)
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # ================================================================
 #derive(accessors)
 struct GhTurbine {
@@ -43,6 +45,7 @@ struct GhTurbine {
     duct_osc;
     noise_gen;
     whoosh_lfo;
+    allocator;
 }
 
 # new(blades, duct_resonance, sample_rate) -> ptr or GH_ERR_*.
@@ -51,6 +54,13 @@ struct GhTurbine {
 # - sample_rate: audio sample rate in Hz.
 #must_use
 fn ghurni_turbine_new(blades, duct_resonance, sample_rate) {
+    return ghurni_turbine_new_a(default_alloc(), blades, duct_resonance, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_turbine_new_a(al, blades, duct_resonance, sample_rate) {
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
 
@@ -64,7 +74,7 @@ fn ghurni_turbine_new(blades, duct_resonance, sample_rate) {
 
     # blade_synth: 2-partial additive synth, built at a pitch whose 2nd partial
     # fits under Nyquist (2.8.0; 100 Hz at any rate above 408 Hz). See dsp.cyr.
-    var blade_synth = ghurni_additive_new(2, sample_rate);
+    var blade_synth = ghurni_additive_new_a(al, 2, sample_rate);
     if (ghurni_is_err(blade_synth) == 1) { return ghurni_map_naad_error(blade_synth); }
     additive_set_partial(blade_synth, 0, F64_ONE, F64_ONE);
     additive_set_partial(blade_synth, 1, F64_TWO, 0.4);
@@ -72,14 +82,14 @@ fn ghurni_turbine_new(blades, duct_resonance, sample_rate) {
     # duct_osc: only when duct_resonance > 0, else store 0 (Rust None).
     var duct_osc = 0;
     if (f64_gt(duct, 0) == 1) {
-        duct_osc = osc_new(WAVEFORM_SINE, f64_min(duct, nyquist), sample_rate);
+        duct_osc = _ghurni_osc_new_a(al, WAVEFORM_SINE, f64_min(duct, nyquist), sample_rate);
         if (ghurni_is_err(duct_osc) == 1) { return ghurni_map_naad_error(duct_osc); }
     }
 
     var initial_lfo_rate = f64_min(f64_from(10), nyquist);
 
     # whoosh_lfo: sine LFO seeded with the initial whoosh rate.
-    var whoosh_lfo = modulation_lfo_new(MODULATION_LFO_SINE, initial_lfo_rate, sample_rate);
+    var whoosh_lfo = _ghurni_lfo_new_a(al, MODULATION_LFO_SINE, initial_lfo_rate, sample_rate);
     if (ghurni_is_err(whoosh_lfo) == 1) { return ghurni_map_naad_error(whoosh_lfo); }
 
     # noise_gen: pink noise. Seed derives from blades + duct.
@@ -89,20 +99,23 @@ fn ghurni_turbine_new(blades, duct_resonance, sample_rate) {
     # f64_to keeps only whole units, so two turbines whose duct resonance
     # differs by less than 1 Hz shared a stream. x1000 matches belt_drive and
     # forced_induction, both fixed earlier for the same defect.
-    var noise = noise_new(NOISE_PINK, b * 13 + f64_to(f64_mul(duct, f64_from(1000))));
+    var noise = _ghurni_noise_new_a(al, NOISE_PINK, b * 13 + f64_to(f64_mul(duct, f64_from(1000))));
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
 
-    var self = alloc(sizeof(GhTurbine));
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var self = alloc_via(al, sizeof(GhTurbine));
+    if ((self == 0) || (ghurni_is_err(dc_blocker) == 1)) { return _ghurni_refused(); }
     GhTurbine_set_blades(self, b);
     GhTurbine_set_duct_resonance(self, duct);
     GhTurbine_set_sample_rate(self, sample_rate);
     GhTurbine_set_rpm(self, f64_from(1000));
     GhTurbine_set_sample_position(self, 0);
-    GhTurbine_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhTurbine_set_dc_blocker(self, dc_blocker);
     GhTurbine_set_blade_synth(self, blade_synth);
     GhTurbine_set_duct_osc(self, duct_osc);
     GhTurbine_set_noise_gen(self, noise);
     GhTurbine_set_whoosh_lfo(self, whoosh_lfo);
+    GhTurbine_set_allocator(self, al);
     return self;
 }
 
@@ -126,7 +139,8 @@ fn ghurni_turbine_synthesize(self, rpm, duration) {
     var n = ghurni_sample_count(GhTurbine_sample_rate(self), duration);
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_turbine_set_rpm(self, rpm);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhTurbine_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_turbine_process_block(self, out);
     return out;
 }

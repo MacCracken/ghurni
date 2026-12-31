@@ -64,6 +64,8 @@ fn ghurni_motortype_from_name(s) {
 #   sample_position(int) dc_blocker(ptr GhDcBlocker)
 #   hum_synth(ptr naad AdditiveSynth) noise_gen(ptr naad NoiseGenerator)
 #   noise_filter(ptr naad BiquadFilter)
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # ================================================================
 #derive(accessors)
 struct GhMotor {
@@ -77,6 +79,7 @@ struct GhMotor {
     hum_synth;
     noise_gen;
     noise_filter;
+    allocator;
 }
 
 # noise_cutoff (Hz) for the band-pass filter, by motor type.
@@ -102,6 +105,13 @@ fn ghurni_motor_noise_level(motor_type) {
 # new(motor_type, poles, sample_rate) -> ptr or GH_ERR_*.
 #must_use
 fn ghurni_motor_new(motor_type, poles, sample_rate) {
+    return ghurni_motor_new_a(default_alloc(), motor_type, poles, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_motor_new_a(al, motor_type, poles, sample_rate) {
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
     if ((motor_type < GH_MOTOR_DC_BRUSHED) || (motor_type > GH_MOTOR_SERVO)) {
@@ -119,28 +129,31 @@ fn ghurni_motor_new(motor_type, poles, sample_rate) {
     # naad backend: additive hum synth (fundamental + 2nd/3rd partials),
     # white noise, and a band-pass filter for the commutator/bearing hiss.
     # Built at a pitch whose 3rd partial fits under Nyquist (2.8.0); see dsp.cyr.
-    var hum_synth = ghurni_additive_new(3, sample_rate);
+    var hum_synth = ghurni_additive_new_a(al, 3, sample_rate);
     if (ghurni_is_err(hum_synth) == 1) { return ghurni_map_naad_error(hum_synth); }
     additive_set_partial(hum_synth, 0, F64_ONE, F64_ONE);
     additive_set_partial(hum_synth, 1, f64_from(2), 0.3);
     additive_set_partial(hum_synth, 2, f64_from(3), 0.1);
 
-    var noise = noise_new(NOISE_WHITE, motor_type * 100 + p);
+    var noise = _ghurni_noise_new_a(al, NOISE_WHITE, motor_type * 100 + p);
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
-    var noise_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, f64_min(noise_cutoff, nyq), F64_ONE);
+    var noise_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate, f64_min(noise_cutoff, nyq), F64_ONE);
     if (ghurni_is_err(noise_filter) == 1) { return ghurni_map_naad_error(noise_filter); }
 
-    var self = alloc(sizeof(GhMotor));
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var self = alloc_via(al, sizeof(GhMotor));
+    if ((self == 0) || (ghurni_is_err(dc_blocker) == 1)) { return _ghurni_refused(); }
     GhMotor_set_motor_type(self, motor_type);
     GhMotor_set_poles(self, p);
     GhMotor_set_sample_rate(self, sample_rate);
     GhMotor_set_rpm(self, 0);
     GhMotor_set_load(self, 0);
     GhMotor_set_sample_position(self, 0);
-    GhMotor_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhMotor_set_dc_blocker(self, dc_blocker);
     GhMotor_set_hum_synth(self, hum_synth);
     GhMotor_set_noise_gen(self, noise);
     GhMotor_set_noise_filter(self, noise_filter);
+    GhMotor_set_allocator(self, al);
     return self;
 }
 
@@ -169,7 +182,8 @@ fn ghurni_motor_synthesize(self, rpm, load, duration) {
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_motor_set_rpm(self, rpm);
     ghurni_motor_set_load(self, load);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhMotor_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_motor_process_block(self, out);
     return out;
 }

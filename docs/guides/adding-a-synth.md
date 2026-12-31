@@ -9,7 +9,10 @@ includes. Miss one and the synth usually still compiles, then fails somewhere qu
 1. **`src/<synth>.cyr`.** A `Gh<Name>` struct with `#derive(accessors)`, its fields
    documented in a comment above it, as in every module here. Provide `ghurni_<synth>_new`, `_set_rpm`, `_process_block`, `_synthesize`,
    `_rpm` and `_sample_rate`.
-2. **Constructor.** Call `ghurni_validate_sample_rate` first and return its code.
+2. **Constructor.** Write `ghurni_<synth>_new_a(al, ...)`, and let `_new` call it with
+   `default_alloc()`. Take everything from `al`, naad's parts through the `_ghurni_*_new_a`
+   forms in `dsp.cyr`, answer `_ghurni_refused()` for a 0 or an error, and keep `al` in the
+   last field (ADR-013). Call `ghurni_validate_sample_rate` first and return its code.
    Range-check every enum id on both sides, because `i64` cannot make a bad value
    unrepresentable the way Rust did.
 3. **Seeds.** Every seeded parameter must reach the seed with enough resolution to
@@ -23,7 +26,8 @@ includes. Miss one and the synth usually still compiles, then fails somewhere qu
    `additive_fill_buffer`, and the sample loop reads it from there, as `gear.cyr` does.
    End with `ghurni_dcblocker_process_buffer`.
 6. **`_synthesize`.** Call `ghurni_sample_count` before touching any state, then
-   `ghurni_zeros(n)` for the output.
+   `ghurni_zeros_a(Gh<Name>_allocator(self), n)` for the output, and answer
+   `_ghurni_refused()` when that is 0.
 7. **Loudness.** Apply `ghurni_rpm_gain` unless an ADR says otherwise. Take it from a
    smoothed rpm if the synth has a smoother, and ramp any term a setter changes, or
    it steps at the block edge (ADR-012).
@@ -32,7 +36,7 @@ includes. Miss one and the synth usually still compiles, then fails somewhere qu
    a per-sample one: keep the phase, the position and the rate at an anchor, and
    re-anchor whenever the rate changes (ADR-012). `tests/continuity.tcyr` checks that
    no synth's audio depends on its `sample_position`.
-9. **Low rates.** Build additive tones with `ghurni_additive_new`, and every filter
+9. **Low rates.** Build additive tones with `ghurni_additive_new_a`, and every filter
    or oscillator centre through `ghurni_below_nyquist`. naad zeroes a partial at or
    above Nyquist for good, and refuses a filter there.
 
@@ -62,6 +66,7 @@ includes. Miss one and the synth usually still compiles, then fails somewhere qu
 18. **`tests/recovery.tcyr`.** A NaN `set_rpm` must not silence the synth for life.
 19. **`tests/mixer_contract.tcyr`.** Its dispatch arms, compared bit for bit against the
     synth rendered alone.
+    And `tests/allocator.tcyr`, in `make` and `one_shot`.
 20. **`fuzz/ghurni.fcyr`.** Add it to the constructor and render sweeps.
 21. **`benches/ghurni.bcyr`.** Add a one-shot case.
 

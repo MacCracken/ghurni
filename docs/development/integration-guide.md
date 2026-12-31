@@ -68,7 +68,32 @@ channel's scratch buffer is made in the first block that plays the channel, and 
 A muted channel is skipped, so mute none in that block and mute afterwards: a channel
 that was muted from the start gets its buffer from the arena when it is unmuted inside the
 scope, and writes through a dead pointer after the reset. An arena too small for the
-buffer ends the process ([ADR-011](../architecture/adr-011-allocation-failure.md)).
+buffer gives an error ([ADR-013](../architecture/adr-013-an-allocator-in-the-constructors.md)).
+
+`alloc_push` works until the program starts its first thread, and refuses from then on. A
+program with threads takes the next section's way.
+
+## Memory That Can Be Given Back
+
+Every constructor has a form with `_a` (2.8.2) whose first argument is the `Allocator` to take
+all memory from, as in the stdlib. Give each synth, or each sound, an arena of its own:
+
+```cyrius
+var arena = arena_allocator(0x10000);    # an engine takes 18 KB, a gear under 1
+var engine = ghurni_engine_new_a(arena, GH_ENGINE_DIESEL, 6, f64_from(44100));
+if (ghurni_is_err(engine) == 1) { return 1; }
+# ... stream it with ghurni_engine_process_block, which allocates nothing ...
+reset_via(arena);                        # the engine is gone, and its memory is back
+```
+
+- **What a synth takes later comes from the same one**: the output of each `synthesize`, 8 bytes a
+  sample. To keep it out of the arena, fill a vec of your own with `process_block`.
+- **A mixer from `ghurni_mixer_new_a` keeps its channels, their names and their buffers there.** Its
+  synths keep to the allocators they were built with, so none may be reset before the mixer.
+- **When it has nothing left**, a constructor or a one-shot returns `GH_ERR_SYNTHESIS_FAILED`.
+  `ghurni_mixer_process_block` does too, and plays the channels that have their buffers.
+- Nothing is freed piece by piece. An allocator whose memory only comes back that way keeps it.
+- No global holds an allocator, so two threads can build at the same time, each from its own.
 
 ## Streaming (Real-Time)
 
@@ -229,7 +254,8 @@ ghurni_transmission_trigger_event(tx, ghurni_event_gear_shift(1, 1));
 there is no way to shift to neutral by event. An out-of-range target is ignored.
 
 Each event constructor allocates 24 bytes, and nothing frees it, so in a hot loop
-build an event once and trigger it as often as you need.
+build an event once and trigger it as often as you need. `ghurni_event_new_a(al, kind, a, b)`
+takes them from an allocator of yours.
 
 Events round-trip by name in both directions, which is what you want for a
 save file or a level script:

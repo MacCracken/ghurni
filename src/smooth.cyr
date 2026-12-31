@@ -38,7 +38,15 @@ struct GhSmoothedParam {
 # considerably smaller number. tests/oracle_pins.tcyr pins the 63% behaviour.
 #must_use
 fn ghurni_smooth_new(initial, smooth_time_s, sample_rate) {
-    var p = alloc(sizeof(GhSmoothedParam));
+    return _ghurni_or_stop(ghurni_smooth_new_a(default_alloc(), initial, smooth_time_s, sample_rate));
+}
+
+# new_a(al, ...) -- new, out of the Allocator `al`. GH_ERR_SYNTHESIS_FAILED when it has
+# nothing left.
+#must_use
+fn ghurni_smooth_new_a(al, initial, smooth_time_s, sample_rate) {
+    var p = alloc_via(al, sizeof(GhSmoothedParam));
+    if (p == 0) { return _ghurni_refused(); }
     var coeff = 0;
     if ((f64_gt(smooth_time_s, 0) == 1) && (f64_gt(sample_rate, 0) == 1)) {
         coeff = f64_exp(f64_neg(f64_div(F64_ONE, f64_mul(smooth_time_s, sample_rate))));

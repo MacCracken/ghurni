@@ -37,6 +37,8 @@
 #   synchro_filter(ptr naad BiquadFilter band-pass 4000 Hz, q=3)
 #   smooth_in_rpm(ptr GhSmoothedParam, INPUT shaft rpm for the loudness law)
 #   smooth_load(ptr GhSmoothedParam) -- both ramped per sample (2.8.0).
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # ================================================================
 #derive(accessors)
 struct GhTransmission {
@@ -56,6 +58,7 @@ struct GhTransmission {
     synchro_filter;
     smooth_in_rpm;
     smooth_load;
+    allocator;
 }
 
 # new(ratios, output_teeth, sample_rate) -> ptr or GH_ERR_*.
@@ -64,6 +67,13 @@ struct GhTransmission {
 # - sample_rate: audio sample rate in Hz.
 #must_use
 fn ghurni_transmission_new(ratios, output_teeth, sample_rate) {
+    return ghurni_transmission_new_a(default_alloc(), ratios, output_teeth, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_transmission_new_a(al, ratios, output_teeth, sample_rate) {
     if (ratios < GHURNI_MIN_VALID_PTR) { return GH_ERR_INVALID_PARAMETER; }
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
@@ -79,21 +89,32 @@ fn ghurni_transmission_new(ratios, output_teeth, sample_rate) {
     # gear mesh has strong harmonics of the tooth-mesh frequency, and a single
     # sine is the one thing meshing gears never sound like.
     # Built at a pitch whose 3rd partial fits under Nyquist (2.8.0); see dsp.cyr.
-    var mesh_osc = ghurni_additive_new(3, sample_rate);
+    var mesh_osc = ghurni_additive_new_a(al, 3, sample_rate);
     if (ghurni_is_err(mesh_osc) == 1) { return ghurni_map_naad_error(mesh_osc); }
     additive_set_partial(mesh_osc, 0, F64_ONE, F64_ONE);
     additive_set_partial(mesh_osc, 1, f64_from(2), 0.4);
     additive_set_partial(mesh_osc, 2, f64_from(3), 0.2);
 
-    var noise = noise_new(NOISE_WHITE, teeth * 31);
+    var noise = _ghurni_noise_new_a(al, NOISE_WHITE, teeth * 31);
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
     # Held under Nyquist (2.8.0): at 4 kHz fixed, the constructor failed at 8 kHz.
-    var synchro_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate,
+    var synchro_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate,
       ghurni_below_nyquist(f64_from(4000), sample_rate), f64_from(3));
     if (ghurni_is_err(synchro_filter) == 1) { return ghurni_map_naad_error(synchro_filter); }
 
-    var self = alloc(sizeof(GhTransmission));
-    GhTransmission_set_ratios(self, ghurni_vec_copy(ratios));
+    var own_ratios = ghurni_vec_copy_a(al, ratios);
+    if (own_ratios == 0) { return _ghurni_refused(); }
+    var mesh_rpm = ghurni_smooth_new_a(al, 0, 0.05, sample_rate);
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var smooth_in_rpm = ghurni_smooth_new_a(al, 0, 0.05, sample_rate);
+    var smooth_load = ghurni_smooth_new_a(al, 0, 0.02, sample_rate);
+    var self = alloc_via(al, sizeof(GhTransmission));
+    if (self == 0) { return _ghurni_refused(); }
+    if (ghurni_is_err(mesh_rpm) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(dc_blocker) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_in_rpm) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_load) == 1) { return _ghurni_refused(); }
+    GhTransmission_set_ratios(self, own_ratios);
     GhTransmission_set_output_teeth(self, teeth);
     GhTransmission_set_current_gear(self, 0);
     GhTransmission_set_sample_rate(self, sample_rate);
@@ -102,13 +123,14 @@ fn ghurni_transmission_new(ratios, output_teeth, sample_rate) {
     GhTransmission_set_shift_remaining(self, 0);
     GhTransmission_set_shift_duration_samples(self, shift_duration_samples);
     GhTransmission_set_sample_position(self, 0);
-    GhTransmission_set_mesh_rpm(self, ghurni_smooth_new(0, 0.05, sample_rate));
-    GhTransmission_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhTransmission_set_mesh_rpm(self, mesh_rpm);
+    GhTransmission_set_dc_blocker(self, dc_blocker);
     GhTransmission_set_mesh_osc(self, mesh_osc);
     GhTransmission_set_noise_gen(self, noise);
     GhTransmission_set_synchro_filter(self, synchro_filter);
-    GhTransmission_set_smooth_in_rpm(self, ghurni_smooth_new(0, 0.05, sample_rate));
-    GhTransmission_set_smooth_load(self, ghurni_smooth_new(0, 0.02, sample_rate));
+    GhTransmission_set_smooth_in_rpm(self, smooth_in_rpm);
+    GhTransmission_set_smooth_load(self, smooth_load);
+    GhTransmission_set_allocator(self, al);
     return self;
 }
 
@@ -160,7 +182,8 @@ fn ghurni_transmission_synthesize(self, rpm, duration) {
     var n = ghurni_sample_count(GhTransmission_sample_rate(self), duration);
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_transmission_set_rpm(self, rpm);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhTransmission_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_transmission_process_block(self, out);
     return out;
 }

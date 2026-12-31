@@ -140,10 +140,19 @@ var GHURNI_COMBUSTION_DECAY = 0x40453524C73CEA6A;   # 8 * ln(10)^2 = 42.41518488
 # oracle's move semantics.
 #must_use
 fn ghurni_vec_copy(src) {
+    var v = ghurni_vec_copy_a(default_alloc(), src);
+    if (v == 0) { store64(v, 0); }   # a refusal stops here (ADR-011)
+    return v;
+}
+
+# vec_copy_a(al, src) -- the copy out of the Allocator `al`, or 0 when it has nothing left.
+#must_use
+fn ghurni_vec_copy_a(al, src) {
     var n = vec_len(src);
-    var v = vec_new();
+    var v = vec_with_capacity_a(al, n);
+    if (v == 0) { return 0; }
     var i = 0;
-    while (i < n) { vec_push(v, vec_get(src, i)); i = i + 1; }
+    while (i < n) { vec_push(v, vec_get(src, i)); i = i + 1; }   # it has the room
     return v;
 }
 

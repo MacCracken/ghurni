@@ -57,10 +57,13 @@ wild pointer above the null page.
   `e` left holding a failed constructor's negative code faults, because guarding
   `self` on all of the hot accessors is what `ghurni_is_err` is for (ADR-004). The
   all-zero sweep puts those faults in the null page.
-- **A refused allocation is fail-stop.** Decided in
-  [ADR-011](docs/architecture/adr-011-allocation-failure.md), on measurement: the
-  process ends, and it never returns silently wrong audio. A consumer cannot
-  survive heap exhaustion inside ghurni. It could not in Rust either.
+- **A refused allocation still ends the process in seven helpers**: `ghurni_smooth_new`,
+  `ghurni_dcblocker_new`, `ghurni_event_new`, `ghurni_mixer_new`, `ghurni_zeros`,
+  `ghurni_vec_copy` and `ghurni_engine_compute_even_firing`, which have no error to return
+  ([ADR-011](docs/architecture/adr-011-allocation-failure.md)). Their `_a` forms report it.
+  Synths, presets, one-shots and the mixer return `GH_ERR_SYNTHESIS_FAILED` since 2.8.2
+  ([ADR-013](docs/architecture/adr-013-an-allocator-in-the-constructors.md)), and never
+  silently wrong audio.
 - **Two finite gains can overflow.** Channel and master gain have no upper bound,
   so 1e200 × 1e200 renders non-finite output for as long as they stay set. Nothing
   persists: it clears when the gain does.
@@ -71,9 +74,10 @@ wild pointer above the null page.
 - **No `free`.** Nothing in the library releases memory; synth objects and
   one-shot buffers live for the life of the allocator. Long-running consumers
   should reuse synths and stream with `process_block` rather than calling
-  `synthesize` in a loop, or render in an `alloc_push` scope (cyrius 6.7.19) and
-  reset its arena afterwards, as the
-  [integration guide](docs/development/integration-guide.md#one-shot-synthesis) shows.
+  `synthesize` in a loop, or build them with the `_a` forms (2.8.2) in an arena of
+  their own and reset it afterwards, as the
+  [integration guide](docs/development/integration-guide.md#memory-that-can-be-given-back)
+  shows.
 
 ## Reporting Vulnerabilities
 

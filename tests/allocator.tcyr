@@ -1,0 +1,460 @@
+# allocator.tcyr -- the ..._a forms: all memory from the Allocator a caller hands in (2.8.2).
+#
+# kiran builds a synth for every engine somebody comes near to, and gives its memory back
+# at the end. Every form with `_a` has to take all it needs from its Allocator, then and
+# later, sound as the form without `_a` does, and answer with an error when there is
+# nothing left (ADR-013). alloc_used() counts what the global heap gave out: it must
+# stand still.
+#
+# ghurni builds naad's parts itself, because naad's constructors only know alloc(). The
+# first group holds each of those copies to naad's own, word for word.
+include "src/error.cyr"
+include "src/logging.cyr"
+include "src/dsp.cyr"
+include "src/smooth.cyr"
+include "src/event.cyr"
+include "src/traits.cyr"
+include "src/engine.cyr"
+include "src/gear.cyr"
+include "src/motor.cyr"
+include "src/turbine.cyr"
+include "src/clock.cyr"
+include "src/transmission.cyr"
+include "src/differential.cyr"
+include "src/forced_induction.cyr"
+include "src/belt_drive.cyr"
+include "src/chain_drive.cyr"
+include "src/mixer.cyr"
+include "src/presets.cyr"
+
+alloc_init();
+sakshi_set_level(SK_FATAL);   # each refusal logs an error, and there are hundreds
+var SR = f64_from(44100);
+var RPM = f64_from(2400);
+
+# ================================================================
+# An Allocator whose bytes arrive full of 0x41. After al_left requests it refuses: every
+# one from there on, or with al_once the next one alone. al_asked counts them.
+# ================================================================
+var AL_BYTES = 0x1000000;   # 16 MiB, touched only as far as a case allocates
+var al_base = alloc(AL_BYTES);
+var al_at = 0;
+var al_left = 0 - 1;        # requests until the refusals begin; below 0, none come
+var al_once = 0;
+var al_asked = 0;
+
+# al_alloc(state, size) -- the next `size` bytes, all 0x41, or 0.
+fn al_alloc(state, size) {
+    al_asked = al_asked + 1;
+    if (al_left == 0) {
+        if (al_once == 1) { al_left = 0 - 1; }
+        return 0;
+    }
+    if (al_left > 0) { al_left = al_left - 1; }
+    if (size <= 0) { return 0; }
+    var n = (size + 15) & (0 - 16);
+    if (al_at + n > AL_BYTES) { return 0; }
+    var p = al_base + al_at;
+    al_at = al_at + n;
+    memset(p, 0x41, n);
+    return p;
+}
+# al_realloc(...) -- a fresh block with the old bytes copied in.
+fn al_realloc(state, old, old_size, new_size) {
+    var p = al_alloc(state, new_size);
+    if (p == 0) { return 0; }
+    var keep = old_size;
+    if (new_size < keep) { keep = new_size; }
+    if (old != 0) { memcpy(p, old, keep); }
+    return p;
+}
+# al_free(...) -- keeps everything until the reset, as an arena does.
+fn al_free(state, p) { return 0; }
+# al_reset(state) -- hand the same bytes out again.
+fn al_reset(state) { al_at = 0; return 0; }
+var AL = allocator_new(&al_alloc, &al_realloc, &al_free, &al_reset, 0);
+
+# al_open(left) -- everything back, and refusals after `left` requests.
+fn al_open(left) {
+    reset_via(AL);
+    al_left = left;
+    al_asked = 0;
+    return AL;
+}
+
+# ================================================================
+# FNV-1a over the 64-bit words of what a case renders.
+# ================================================================
+var hash = 0;
+# mix_word(v) -- fold v into the hash.
+fn mix_word(v) { hash = (hash ^ v) * 0x100000001B3; return 0; }
+# mix_vec(v) -- fold a vec's length and every element in.
+fn mix_vec(v) {
+    mix_word(vec_len(v));
+    for (var i = 0; i < vec_len(v); i = i + 1) { mix_word(vec_get(v, i)); }
+    return 0;
+}
+
+# ================================================================
+# How many words of two objects differ. A field that points somewhere is told by `skip`,
+# a bit for each, and compared by what it points to.
+# ================================================================
+fn words_off(a, b, size, skip) {
+    if ((a < GHURNI_MIN_VALID_PTR) || (b < GHURNI_MIN_VALID_PTR)) { return size; }
+    var off = 0;
+    for (var i = 0; i < size / 8; i = i + 1) {
+        if (((skip >> i) & 1) == 0) {
+            if (load64(a + i * 8) != load64(b + i * 8)) { off = off + 1; }
+        }
+    }
+    return off;
+}
+# vecs_off(a, b) -- how many elements of two vecs differ, a length that does counting too.
+fn vecs_off(a, b) {
+    if (vec_len(a) != vec_len(b)) { return 1 + vec_len(a) + vec_len(b); }
+    var off = 0;
+    for (var i = 0; i < vec_len(a); i = i + 1) {
+        if (vec_get(a, i) != vec_get(b, i)) { off = off + 1; }
+    }
+    return off;
+}
+# noise_off(a, b) -- the same for two noise generators.
+fn noise_off(a, b) {
+    return words_off(a, b, sizeof(NoiseGenerator), 0x6)
+    + words_off(NoiseGenerator_rng(a), NoiseGenerator_rng(b), 8, 0)
+    + vecs_off(NoiseGenerator_pink_octaves(a), NoiseGenerator_pink_octaves(b));
+}
+# additive_off(a, b) -- and for two additive synths.
+fn additive_off(a, b) {
+    var off = words_off(a, b, sizeof(AdditiveSynth), 0x6)
+    + vecs_off(AdditiveSynth_phases(a), AdditiveSynth_phases(b));
+    var pa = AdditiveSynth_partials(a);
+    var pb = AdditiveSynth_partials(b);
+    if (vec_len(pa) != vec_len(pb)) { return off + 1000; }
+    for (var i = 0; i < vec_len(pa); i = i + 1) {
+        off = off + words_off(vec_get(pa, i), vec_get(pb, i), sizeof(Partial), 0);
+    }
+    return off;
+}
+
+test_group("naad's parts, built here, are what naad builds");
+var al = al_open(0 - 1);
+for (var t = NOISE_WHITE; t <= NOISE_BROWN; t = t + 1) {
+    assert_eq(noise_off(_ghurni_noise_new_a(al, t, 41 * t), noise_new(t, 41 * t)), 0, "a noise generator");
+}
+for (var t = NAAD_FILTER_LOWPASS; t <= NAAD_FILTER_PEAK; t = t + 1) {
+    assert_eq(words_off(_ghurni_biquad_new_a(al, t, SR, f64_from(900), 1.5),
+        filter_biquad_new(t, SR, f64_from(900), 1.5), sizeof(BiquadFilter), 0), 0, "a filter");
+}
+for (var t = WAVEFORM_SINE; t <= WAVEFORM_PULSE; t = t + 1) {
+    assert_eq(words_off(_ghurni_osc_new_a(al, t, f64_from(440), SR),
+        osc_new(t, f64_from(440), SR), sizeof(Oscillator), 0), 0, "an oscillator");
+}
+for (var t = MODULATION_LFO_SINE; t <= MODULATION_LFO_SAMPLE_AND_HOLD; t = t + 1) {
+    var ours = _ghurni_lfo_new_a(al, t, f64_from(3), SR);
+    var theirs = modulation_lfo_new(t, f64_from(3), SR);
+    assert_eq(words_off(ours, theirs, sizeof(Lfo), 1 << 7), 0, "an LFO");
+    assert_eq(load64(Lfo_rng(ours)), load64(Lfo_rng(theirs)), "and its random state");
+}
+for (var n = 0; n < 40; n = n + 13) {
+    var ours = _ghurni_delay_line_new_a(al, n);
+    var theirs = delay_line_new(n);
+    assert_eq(words_off(ours, theirs, sizeof(DelayLine), 1), 0, "a delay line");
+    assert_eq(vecs_off(DelayLine_buffer(ours), DelayLine_buffer(theirs)), 0, "and its samples");
+}
+for (var n = 0 - 1; n < 70; n = n + 1) {
+    # The pitch ghurni_additive_new picks, given to naad. At 300 Hz some partials are too high.
+    var rate = SR;
+    if ((n & 1) == 1) { rate = f64_from(300); }
+    var pitch = f64_min(f64_from(100), f64_div(f64_mul(rate, 0.49), f64_from(n)));
+    var ours = ghurni_additive_new_a(al, n, rate);
+    var theirs = additive_new(pitch, n, rate);
+    if (n >= 0) {
+        assert_eq(additive_off(ours, theirs), 0, "an additive synth");
+    } else {
+        assert_eq(ours, theirs, "fewer partials than none: the pitch is negative");
+        assert_eq(ours, NAAD_ERR_INVALID_FREQUENCY, "and refused");
+    }
+}
+
+test_group("and what naad refuses, they refuse with the same code");
+var NAN = 0x7FF8000000000000;
+assert_eq(_ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, 0, f64_from(900), F64_ONE),
+  filter_biquad_new(NAAD_FILTER_BANDPASS, 0, f64_from(900), F64_ONE), "a filter at no rate");
+assert_eq(_ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, SR, SR, F64_ONE),
+  filter_biquad_new(NAAD_FILTER_BANDPASS, SR, SR, F64_ONE), "one above Nyquist");
+assert_eq(_ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, SR, f64_from(900), NAN),
+  filter_biquad_new(NAAD_FILTER_BANDPASS, SR, f64_from(900), NAN), "a NaN for its width");
+assert_eq(_ghurni_biquad_new_a(al, 8, SR, f64_from(900), F64_ONE),
+  filter_biquad_new(8, SR, f64_from(900), F64_ONE), "a type there is not");
+assert_eq(_ghurni_osc_new_a(al, WAVEFORM_SAW, SR, SR), osc_new(WAVEFORM_SAW, SR, SR), "an oscillator above Nyquist");
+assert_eq(_ghurni_osc_new_a(al, WAVEFORM_SAW, F64_ONE, NAN), osc_new(WAVEFORM_SAW, F64_ONE, NAN), "a NaN rate");
+assert_eq(_ghurni_osc_new_a(al, 0 - 1, F64_ONE, SR), osc_new(0 - 1, F64_ONE, SR), "a waveform there is not");
+assert_eq(_ghurni_osc_new_a(al, WAVEFORM_PINK_NOISE, F64_ONE, SR), NAAD_ERR_INVALID_PARAMETER, "or one of noise");
+assert_eq(_ghurni_lfo_new_a(al, MODULATION_LFO_SINE, NAN, SR),
+  modulation_lfo_new(MODULATION_LFO_SINE, NAN, SR), "an LFO at a NaN rate");
+assert_eq(_ghurni_lfo_new_a(al, 9, F64_ONE, SR), modulation_lfo_new(9, F64_ONE, SR), "a shape there is not");
+assert_eq(_ghurni_delay_line_new_a(al, VEC_CAP_MAX + 1), delay_line_new(VEC_CAP_MAX + 1), "a line too long");
+assert_eq(ghurni_additive_new_a(al, 2, NAN), ghurni_additive_new(2, NAN), "an additive synth at a NaN rate");
+
+# ================================================================
+# The cases. `al` 0 means the form without `_a`.
+# ================================================================
+# ratios(al) -- three gear ratios, which the box copies.
+fn ratios(al) {
+    var r = 0;
+    if (al == 0) { r = vec_new(); } else { r = vec_with_capacity_a(al, 3); }
+    if (r == 0) { return 0; }
+    vec_push(r, 3.5); vec_push(r, 1.9); vec_push(r, F64_ONE);
+    return r;
+}
+# make(al, kind) -- one synth of each kind.
+fn make(al, kind) {
+    if (kind == GH_KIND_TRANSMISSION) {
+        var r = ratios(al);
+        if (r == 0) { return GH_ERR_SYNTHESIS_FAILED; }
+        if (al == 0) { return ghurni_transmission_new(r, 24, SR); }
+        return ghurni_transmission_new_a(al, r, 24, SR);
+    }
+    if (al == 0) {
+        if (kind == GH_KIND_ENGINE)       { return ghurni_engine_new(GH_ENGINE_HYBRID, 4, SR); }
+        if (kind == GH_KIND_GEAR)         { return ghurni_gear_new(32, GH_GEAR_STEEL, SR); }
+        if (kind == GH_KIND_MOTOR)        { return ghurni_motor_new(GH_MOTOR_DC_BRUSHED, 8, SR); }
+        if (kind == GH_KIND_TURBINE)      { return ghurni_turbine_new(12, f64_from(600), SR); }
+        if (kind == GH_KIND_CLOCK)        { return ghurni_clock_new(GH_CLOCK_WALL_CLOCK, SR); }
+        if (kind == GH_KIND_DIFFERENTIAL) { return ghurni_differential_new(41, 11, SR); }
+        if (kind == GH_KIND_FORCED_INDUCTION) {
+            return ghurni_forced_induction_new(GH_INDUCTION_TURBO, F64_TWO, 0.2, SR);
+        }
+        if (kind == GH_KIND_BELT_DRIVE)   { return ghurni_belt_drive_new(f64_from(120), 0.3, SR); }
+        return ghurni_chain_drive_new(110, 16, SR);
+    }
+    if (kind == GH_KIND_ENGINE)           { return ghurni_engine_new_a(al, GH_ENGINE_HYBRID, 4, SR); }
+    if (kind == GH_KIND_GEAR)             { return ghurni_gear_new_a(al, 32, GH_GEAR_STEEL, SR); }
+    if (kind == GH_KIND_MOTOR)            { return ghurni_motor_new_a(al, GH_MOTOR_DC_BRUSHED, 8, SR); }
+    if (kind == GH_KIND_TURBINE)          { return ghurni_turbine_new_a(al, 12, f64_from(600), SR); }
+    if (kind == GH_KIND_CLOCK)            { return ghurni_clock_new_a(al, GH_CLOCK_WALL_CLOCK, SR); }
+    if (kind == GH_KIND_DIFFERENTIAL)     { return ghurni_differential_new_a(al, 41, 11, SR); }
+    if (kind == GH_KIND_FORCED_INDUCTION) {
+        return ghurni_forced_induction_new_a(al, GH_INDUCTION_TURBO, F64_TWO, 0.2, SR);
+    }
+    if (kind == GH_KIND_BELT_DRIVE)       { return ghurni_belt_drive_new_a(al, f64_from(120), 0.3, SR); }
+    return ghurni_chain_drive_new_a(al, 110, 16, SR);
+}
+# one_shot(kind, s) -- the synth's own synthesize, for 50 ms.
+fn one_shot(kind, s) {
+    if (kind == GH_KIND_ENGINE)           { return ghurni_engine_synthesize(s, RPM, 0.6, 0.05); }
+    if (kind == GH_KIND_GEAR)             { return ghurni_gear_synthesize(s, RPM, 0.05); }
+    if (kind == GH_KIND_MOTOR)            { return ghurni_motor_synthesize(s, RPM, 0.6, 0.05); }
+    if (kind == GH_KIND_TURBINE)          { return ghurni_turbine_synthesize(s, RPM, 0.05); }
+    if (kind == GH_KIND_CLOCK)            { return ghurni_clock_synthesize(s, 0.05); }
+    if (kind == GH_KIND_TRANSMISSION)     { return ghurni_transmission_synthesize(s, RPM, 0.05); }
+    if (kind == GH_KIND_DIFFERENTIAL)     { return ghurni_differential_synthesize(s, RPM, 0.05); }
+    if (kind == GH_KIND_FORCED_INDUCTION) { return ghurni_forced_induction_synthesize(s, RPM, 0.6, 0.05); }
+    if (kind == GH_KIND_BELT_DRIVE)       { return ghurni_belt_drive_synthesize(s, RPM, 0.05); }
+    return ghurni_chain_drive_synthesize(s, RPM, 0.05);
+}
+var PRESETS = 12;
+# preset(al, n) -- each preset in turn.
+fn preset(al, n) {
+    if (al == 0) {
+        if (n == 0)  { return ghurni_preset_v8_muscle_car(SR); }
+        if (n == 1)  { return ghurni_preset_inline4_economy(SR); }
+        if (n == 2)  { return ghurni_preset_diesel_truck(SR); }
+        if (n == 3)  { return ghurni_preset_motorcycle_single(SR); }
+        if (n == 4)  { return ghurni_preset_electric_vehicle(SR); }
+        if (n == 5)  { return ghurni_preset_turbocharger(SR); }
+        if (n == 6)  { return ghurni_preset_supercharger(SR); }
+        if (n == 7)  { return ghurni_preset_manual_5speed(SR); }
+        if (n == 8)  { return ghurni_preset_manual_6speed(SR); }
+        if (n == 9)  { return ghurni_preset_steel_spur_gear(40, SR); }
+        if (n == 10) { return ghurni_preset_industrial_turbine(SR); }
+        return ghurni_preset_propeller(SR);
+    }
+    if (n == 0)  { return ghurni_preset_v8_muscle_car_a(al, SR); }
+    if (n == 1)  { return ghurni_preset_inline4_economy_a(al, SR); }
+    if (n == 2)  { return ghurni_preset_diesel_truck_a(al, SR); }
+    if (n == 3)  { return ghurni_preset_motorcycle_single_a(al, SR); }
+    if (n == 4)  { return ghurni_preset_electric_vehicle_a(al, SR); }
+    if (n == 5)  { return ghurni_preset_turbocharger_a(al, SR); }
+    if (n == 6)  { return ghurni_preset_supercharger_a(al, SR); }
+    if (n == 7)  { return ghurni_preset_manual_5speed_a(al, SR); }
+    if (n == 8)  { return ghurni_preset_manual_6speed_a(al, SR); }
+    if (n == 9)  { return ghurni_preset_steel_spur_gear_a(al, 40, SR); }
+    if (n == 10) { return ghurni_preset_industrial_turbine_a(al, SR); }
+    return ghurni_preset_propeller_a(al, SR);
+}
+# preset_kind(n) -- the GH_KIND_* of preset n.
+fn preset_kind(n) {
+    if (n < 4)  { return GH_KIND_ENGINE; }
+    if (n == 4) { return GH_KIND_MOTOR; }
+    if (n < 7)  { return GH_KIND_FORCED_INDUCTION; }
+    if (n < 9)  { return GH_KIND_TRANSMISSION; }
+    if (n == 9) { return GH_KIND_GEAR; }
+    return GH_KIND_TURBINE;
+}
+
+# Each case returns 0 or the first error, and folds what it renders into the hash.
+var block = ghurni_zeros(700);
+# play(kind, s) -- three blocks at three speeds, a shift or an event between, then a one-shot.
+fn play(kind, s) {
+    if (ghurni_is_err(s) == 1) { return s; }
+    for (var b = 0; b < 3; b = b + 1) {
+        ghurni_synth_set_rpm(kind, s, f64_from(900 + b * 1300));
+        if (kind == GH_KIND_TRANSMISSION) { ghurni_transmission_shift_to(s, b); }
+        if (kind == GH_KIND_FORCED_INDUCTION) { ghurni_forced_induction_trigger_bov(s); }
+        ghurni_synth_process_block(kind, s, block);
+        mix_vec(block);
+    }
+    var out = one_shot(kind, s);
+    if (ghurni_is_err(out) == 1) { return out; }
+    mix_vec(out);
+    return 0;
+}
+# case_synth(al, kind) -- a synth of its own.
+fn case_synth(al, kind) { return play(kind, make(al, kind)); }
+# case_preset(al, n) -- a preset.
+fn case_preset(al, n) { return play(preset_kind(n), preset(al, n)); }
+# case_events(al, n) -- an engine taking `n` events.
+fn case_events(al, n) {
+    var e = preset(al, 0);
+    if (ghurni_is_err(e) == 1) { return e; }
+    for (var k = 0; k < n; k = k + 1) {
+        var ev = 0;
+        if (al == 0) { ev = ghurni_event_new(k, 0, 1); } else { ev = ghurni_event_new_a(al, k, 0, 1); }
+        if (ghurni_is_err(ev) == 1) { return ev; }
+        ghurni_engine_trigger_event(e, ev);
+        ghurni_engine_process_block(e, block);
+        mix_vec(block);
+    }
+    return 0;
+}
+var left = ghurni_zeros(700);
+var right = ghurni_zeros(700);
+var longer = ghurni_zeros(1500);
+# case_mixer(al, n) -- a mixer of `n` channels, more than a new vec holds, over blocks that grow.
+fn case_mixer(al, n) {
+    var m = 0;
+    if (al == 0) { m = ghurni_mixer_new(); } else { m = ghurni_mixer_new_a(al); }
+    if (ghurni_is_err(m) == 1) { return m; }
+    for (var k = 0; k < n; k = k + 1) {
+        var kind = k % GHURNI_KIND_COUNT;
+        var s = make(al, kind);
+        if (ghurni_is_err(s) == 1) { return s; }
+        var idx = ghurni_mixer_add_channel(m, ghurni_kind_name(kind), kind, s);
+        if (ghurni_is_err(idx) == 1) { return idx; }
+    }
+    ghurni_mixer_set_rpm(m, RPM);
+    var e = ghurni_mixer_process_block_stereo(m, left, right);
+    if (ghurni_is_err(e) == 1) { return e; }
+    mix_vec(left);
+    mix_vec(right);
+    e = ghurni_mixer_process_block(m, longer);
+    if (ghurni_is_err(e) == 1) { return e; }
+    mix_vec(longer);
+    return 0;
+}
+
+# held(name, f, arg) -- f(AL, arg) renders what f(0, arg) does, twice over the same bytes,
+# and takes nothing from the global heap. Then it runs with every request refused from the
+# nth on, for one n after the other, and with the nth refused alone: an error each time.
+fn held(name, f, arg) {
+    hash = 0xCBF29CE484222325;
+    assert_eq(fncall2(f, 0, arg), 0, name);
+    var want = hash;
+    var before = alloc_used();
+    var turn = 0;
+    while (turn < 2) {
+        var from = al_open(0 - 1);
+        hash = 0xCBF29CE484222325;
+        assert_eq(fncall2(f, from, arg), 0, "out of the Allocator");
+        assert_eq(hash, want, "the same bits");
+        turn = turn + 1;
+    }
+    var needs = al_asked;
+    var n = 0;
+    var wrong = 0;
+    while (n < needs) {
+        if (fncall2(f, al_open(n), arg) != GH_ERR_SYNTHESIS_FAILED) { wrong = wrong + 1; }
+        al_once = 1;
+        if (fncall2(f, al_open(n), arg) != GH_ERR_SYNTHESIS_FAILED) { wrong = wrong + 1; }
+        al_once = 0;
+        n = n + 1;
+    }
+    assert_gte(needs, 8, "it asked for memory");
+    assert_eq(wrong, 0, "every refusal is GH_ERR_SYNTHESIS_FAILED");
+    assert_eq(fncall2(f, al_open(needs), arg), 0, "and with enough it runs");
+    assert_eq(alloc_used() - before, 0, "nothing came from alloc()");
+    return 0;
+}
+
+test_group("the ten synths");
+for (var k = 0; k < GHURNI_KIND_COUNT; k = k + 1) { held(ghurni_kind_name(k), &case_synth, k); }
+test_group("the presets");
+for (var k = 0; k < PRESETS; k = k + 1) { held(ghurni_kind_name(preset_kind(k)), &case_preset, k); }
+test_group("an engine and its events");
+held("ten events on a V8", &case_events, 10);
+test_group("a mixer");
+held("twenty channels", &case_mixer, 20);
+
+# ================================================================
+test_group("a channel that gets no buffer stays out, and the others play");
+al = al_open(0 - 1);
+var m = ghurni_mixer_new_a(al);
+ghurni_mixer_add_channel(m, "gear", GH_KIND_GEAR, make(0, GH_KIND_GEAR));
+ghurni_mixer_add_channel(m, "motor", GH_KIND_MOTOR, make(0, GH_KIND_MOTOR));
+ghurni_mixer_set_channel_muted(m, 0, 1);
+assert_eq(ghurni_mixer_process_block(m, left), GH_ERR_NONE, "the motor has its buffer");
+ghurni_mixer_set_channel_muted(m, 0, 0);
+al_left = 0;
+assert_eq(ghurni_mixer_process_block(m, left), GH_ERR_SYNTHESIS_FAILED, "the gear gets none");
+var alone = ghurni_mixer_new();
+ghurni_mixer_add_channel(alone, "motor", GH_KIND_MOTOR, make(0, GH_KIND_MOTOR));
+ghurni_mixer_process_block(alone, right);
+ghurni_mixer_process_block(alone, right);
+assert_eq(vecs_off(left, right), 0, "and the block is the motor's alone");
+assert_eq(ghurni_mixer_add_channel(m, "clock", GH_KIND_CLOCK, make(0, GH_KIND_CLOCK)), GH_ERR_SYNTHESIS_FAILED,
+  "a channel refused");
+assert_eq(ghurni_mixer_channel_count(m), 2, "is not added");
+al_left = 0 - 1;
+assert_eq(ghurni_mixer_process_block(m, left), GH_ERR_NONE, "with memory again, both play");
+
+test_group("the small ones");
+al = al_open(0);
+assert_eq(ghurni_smooth_new_a(al, 0, 0.02, SR), GH_ERR_SYNTHESIS_FAILED, "a smoother refused");
+assert_eq(ghurni_dcblocker_new_a(al, SR), GH_ERR_SYNTHESIS_FAILED, "a DC blocker refused");
+assert_eq(ghurni_event_new_a(al, GH_EVENT_STALL, 0, 0), GH_ERR_SYNTHESIS_FAILED, "an event refused");
+assert_eq(ghurni_zeros_a(al, 64), 0, "zeros refused are 0");
+assert_eq(ghurni_zeros_a(al, 0), 0, "none of them too");
+assert_eq(ghurni_vec_copy_a(al, block), 0, "a copy refused");
+assert_eq(ghurni_engine_compute_even_firing_a(al, GH_ENGINE_DIESEL, 6), 0, "a firing order refused");
+al = al_open(1);
+assert_eq(ghurni_zeros_a(al, 64), 0, "and zeros whose header is refused");
+al = al_open(0 - 1);
+assert_eq(vecs_off(ghurni_zeros_a(al, 64), ghurni_zeros(64)), 0, "64 zeros");
+assert_eq(vec_len(ghurni_zeros_a(al, 0 - 5)), 0, "fewer than none are none");
+assert_eq(vecs_off(ghurni_vec_copy_a(al, block), block), 0, "a copy");
+assert_eq(vecs_off(ghurni_engine_compute_even_firing_a(al, GH_ENGINE_DIESEL, 6),
+    ghurni_engine_compute_even_firing(GH_ENGINE_DIESEL, 6)), 0, "a firing order");
+assert_eq(words_off(ghurni_smooth_new_a(al, F64_ONE, 0.02, SR), ghurni_smooth_new(F64_ONE, 0.02, SR),
+    sizeof(GhSmoothedParam), 0), 0, "a smoother");
+assert_eq(words_off(ghurni_dcblocker_new_a(al, SR), ghurni_dcblocker_new(SR),
+    sizeof(GhDcBlocker), 0), 0, "a DC blocker");
+
+# ================================================================
+test_group("a thousand engines in one arena");
+var arena = arena_allocator(0x10000);
+var warm = ghurni_engine_new_a(arena, GH_ENGINE_DIESEL, 6, SR);
+reset_via(arena);
+var used = alloc_used();
+var failed = 0;
+for (var i = 0; i < 1000; i = i + 1) {
+    var e = ghurni_engine_new_a(arena, GH_ENGINE_DIESEL, 6, SR);
+    if (ghurni_is_err(e) == 1) { failed = failed + 1; }
+    reset_via(arena);
+}
+assert_eq(failed, 0, "all of them build");
+assert_eq(alloc_used() - used, 0, "and leave nothing behind");
+
+var rc = assert_summary();
+syscall(SYS_EXIT, rc);

@@ -21,13 +21,21 @@ listed here: it lives in [`CHANGELOG.md`](../../CHANGELOG.md) and the
 
 ---
 
-## Now: `2.8.1`
+## Now: `2.8.2`
 
 2.8.0 "Phase Continuity" anchored every phase to the speed in force
 ([ADR-012](../architecture/adr-012-phase-continuity.md)). 2.8.1 moves to cyrius 6.7.24,
 naad 2.3.6, hisab 3.6.0 and goonj 2.4.0, allocates each one-shot once, and takes naad's
-block fill for the gear, motor and turbine tones. The full record is in the
-[CHANGELOG](../../CHANGELOG.md).
+block fill for the gear, motor and turbine tones. 2.8.2 gives every constructor a form that
+takes an `Allocator`, which kiran asked for
+([ADR-013](../architecture/adr-013-an-allocator-in-the-constructors.md)). It adds public
+names in a patch, against the contract above, because the maintainer releases kiran's repairs
+that way. The full record is in the [CHANGELOG](../../CHANGELOG.md).
+
+- [ ] **naad's parts from naad.** ghurni builds six of naad's objects itself, because naad's
+      constructors take no `Allocator` (its issue
+      `2026-12-31-constructors-that-take-an-allocator`). When a naad with such forms is
+      pinned here, the copies in `dsp.cyr` go.
 
 **Patch line `2.8.x`**: anything the goldens and A/B renders turn up that does not
 move audio on valid input. A change that does move it goes to a minor below.

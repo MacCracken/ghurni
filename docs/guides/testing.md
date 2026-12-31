@@ -42,8 +42,9 @@ Each `tests/*.tcyr` file includes the `src/*.cyr` modules it needs directly
 | `boundaries` | each constructor's error code, over-long synthesize, both ends of every clamp |
 | `spectral` | FFT assertions that audio lands where the RPM physics says — peak frequencies, load brightening for every load-taking synth, and the exhaust duct's odd-harmonic series and boom depth |
 | `continuity` | ADR-012 (2.8.0): no synth's audio depends on its `sample_position`; the crank and ring track a replica integral of the speed; tick counts through a ramp and tick length at any rate; whole-firing misfires; ramps across block edges; every synth at every rate from 1 Hz; 0 bytes per block |
-| `alloc_refused` | replaces the stdlib `alloc` (cycc keeps the last definition) and refuses exactly the noise generator's request in each constructor, located by its logged allocation pattern; and refuses a one-shot's output buffer in a child process, which must stop (left out, with a note, where agnos has no `fork`, as under mirshi 1.14.0) |
+| `alloc_refused` | replaces the stdlib `alloc` (cycc keeps the last definition) and refuses exactly the noise generator's request in each constructor, located by its logged allocation pattern; and refuses a one-shot's output buffer in a child process, which must get an error, and `ghurni_zeros`'s own, which must stop (left out, with a note, where agnos has no `fork`, as under mirshi 1.14.0) |
 | `allocation` | no result depends on what fresh memory holds: every synth, the mixer, the events and the JSON pairs give the same bits in an `alloc_push` scope full of stale bytes as on the global heap; a one-shot allocates its output once, at its length; a mixer built before a scope allocates nothing in it once every channel has played |
+| `allocator` | the `_a` forms (ADR-013): the bits of the forms without `_a` out of an `Allocator` full of stale bytes, nothing from `alloc()`, an error for every request refused, and naad's parts as naad builds them |
 
 ## Writing Assertions That Are Worth Having
 

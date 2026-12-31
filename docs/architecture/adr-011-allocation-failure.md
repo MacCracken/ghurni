@@ -1,6 +1,7 @@
 # ADR-011: A refused allocation is fail-stop
 
-**Status**: Accepted
+**Status**: Accepted. Since 2.8.2 [ADR-013](adr-013-an-allocator-in-the-constructors.md) decides for
+constructors, one-shots and the mixer, which report a refusal. The rest stands.
 **Date**: 2026-11-07
 **Release**: 2.7.2 (P(-1) sweep)
 

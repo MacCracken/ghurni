@@ -43,7 +43,15 @@ struct GhDcBlocker {
 # sample that ever passes through the filter. Those take the guard below.
 #must_use
 fn ghurni_dcblocker_new(sample_rate) {
-    var b = alloc(sizeof(GhDcBlocker));
+    return _ghurni_or_stop(ghurni_dcblocker_new_a(default_alloc(), sample_rate));
+}
+
+# new_a(al, sample_rate) -- new, out of the Allocator `al`. GH_ERR_SYNTHESIS_FAILED when it
+# has nothing left.
+#must_use
+fn ghurni_dcblocker_new_a(al, sample_rate) {
+    var b = alloc_via(al, sizeof(GhDcBlocker));
+    if (b == 0) { return _ghurni_refused(); }
     GhDcBlocker_set_x_prev(b, 0);
     GhDcBlocker_set_y_prev(b, 0);
     # r = clamp(1.0 - (TAU * 10 / sample_rate), 0.9, 0.9999)
@@ -226,20 +234,32 @@ fn ghurni_sample_count(sample_rate, duration) {
     return n;
 }
 
-# zeros(n) -- a fresh vec of n zero samples, sized once by naad_vec_zeros since
-# 2.8.1; an empty one for n <= 0. The ten `synthesize` paths share it. Through 2.8.0
-# it grew by vec_push, which rounds the storage up to a power of two and, on cyrius
-# before 6.7.21, left every smaller buffer behind it as well.
+# zeros(n) -- a fresh vec of n zero samples, allocated once at its length since 2.8.1;
+# an empty one for n <= 0. Through 2.8.0 it grew by vec_push, which rounds the storage
+# up to a power of two and, on cyrius before 6.7.21, left every smaller buffer behind
+# it as well.
 #
-# naad_vec_zeros answers 0 when an allocation is refused. That stops the process
-# here (ADR-011): `process_block` refuses a 0 output, but the synth would then return
-# the 0, and ghurni_is_err(0) reads it as success.
+# A refused allocation stops the process here (ADR-011), because the caller has no
+# code to test for: ghurni_is_err(0) reads as success. ghurni_zeros_a reports it.
 #must_use
 fn ghurni_zeros(n) {
-    if (n < 0) { return vec_new(); }
-    var out = naad_vec_zeros(n);
+    var out = ghurni_zeros_a(default_alloc(), n);
     if (out == 0) { store64(out, 0); }
     return out;
+}
+
+# zeros_a(al, n) -- the same vec out of the Allocator `al`, or 0 when it has nothing left.
+# The ten `synthesize` paths make their output with it.
+#must_use
+fn ghurni_zeros_a(al, n) {
+    if (n <= 0) { return vec_new_a(al); }
+    if (n > VEC_CAP_MAX) { return 0; }
+    var data = alloc_via(al, n * 8);
+    if (data == 0) { return 0; }
+    memset(data, 0, n * 8);
+    var v = vec_from_buf_a(al, data, n, n);
+    if (v == 0) { free_via(al, data); }
+    return v;
 }
 
 # ================================================================
@@ -276,8 +296,177 @@ fn ghurni_fund_clamp(freq, hi) {
 # before its first sample, so the construction pitch is never heard.
 #must_use
 fn ghurni_additive_new(num_partials, sample_rate) {
+    return ghurni_additive_new_a(default_alloc(), num_partials, sample_rate);
+}
+
+# additive_new_a(al, ...) -- the same out of the Allocator `al`. Like additive_new it
+# returns the synth or a negative NAAD_ERR_*, NAAD_ERR_ALLOCATION when `al` has nothing left.
+#must_use
+fn ghurni_additive_new_a(al, num_partials, sample_rate) {
     var fund = f64_min(f64_from(100), f64_div(f64_mul(sample_rate, 0.49), f64_from(num_partials)));
-    return additive_new(fund, num_partials, sample_rate);
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    if ((f64_le(fund, 0) == 1) || (naad_is_finite(fund) == 0)) { return NAAD_ERR_INVALID_FREQUENCY; }
+
+    var count = num_partials;
+    if (count < 1) { count = 1; }
+    if (count > ADDITIVE_MAX_PARTIALS) { count = ADDITIVE_MAX_PARTIALS; }
+    var nyquist = f64_mul(sample_rate, F64_HALF);
+    var partials = vec_with_capacity_a(al, count);
+    if (partials == 0) { return NAAD_ERR_ALLOCATION; }
+    var i = 0;
+    while (i < count) {
+        var ratio = f64_from(i + 1);
+        var amp = 0;
+        if (f64_lt(f64_mul(fund, ratio), nyquist) == 1) { amp = f64_div(F64_ONE, ratio); }
+        var p = alloc_via(al, sizeof(Partial));
+        if (p == 0) { return NAAD_ERR_ALLOCATION; }
+        Partial_set_frequency_ratio(p, ratio);
+        Partial_set_amplitude(p, amp);
+        Partial_set_phase(p, 0);
+        vec_push(partials, p);   # it has the room
+        i = i + 1;
+    }
+    var phases = ghurni_zeros_a(al, count);
+    var self = alloc_via(al, sizeof(AdditiveSynth));
+    if ((phases == 0) || (self == 0)) { return NAAD_ERR_ALLOCATION; }
+    AdditiveSynth_set_fundamental(self, fund);
+    AdditiveSynth_set_partials(self, partials);
+    AdditiveSynth_set_phases(self, phases);
+    AdditiveSynth_set_sample_rate(self, sample_rate);
+    return self;
+}
+
+# ================================================================
+# naad's parts out of an Allocator (2.8.2, ADR-013). naad's constructors only know
+# alloc(), so ghurni builds these five and the AdditiveSynth above itself: the fields
+# naad 2.3.6 sets, in its order. A second copy, until naad has such forms (its issue
+# 2026-12-31-constructors-that-take-an-allocator). tests/allocator.tcyr holds each to
+# naad's own, word for word, so a naad that adds or moves a field fails there. Each
+# returns the object or a negative NAAD_ERR_*, NAAD_ERR_ALLOCATION when `al` has
+# nothing left.
+# ================================================================
+
+# noise_new, for any NOISE_* type.
+#must_use
+fn _ghurni_noise_new_a(al, noise_type, seed) {
+    var rng = alloc_via(al, 8);
+    if (rng == 0) { return NAAD_ERR_ALLOCATION; }
+    var state = seed;
+    if (state == 0) { state = 1; }
+    store64(rng, state);
+    var octaves = vec_with_capacity_a(al, NOISE_PINK_OCTAVES);
+    if (octaves == 0) { return NAAD_ERR_ALLOCATION; }
+    var sum = 0;
+    var i = 0;
+    while (i < NOISE_PINK_OCTAVES) {
+        var val = 0;
+        if (noise_type == NOISE_PINK) {
+            val = xorshift32_signed_f32(rng);
+            sum = f64_add(sum, val);
+        }
+        vec_push(octaves, val);   # it has the room
+        i = i + 1;
+    }
+    var g = alloc_via(al, sizeof(NoiseGenerator));
+    if (g == 0) { return NAAD_ERR_ALLOCATION; }
+    NoiseGenerator_set_noise_type(g, noise_type);
+    NoiseGenerator_set_rng(g, rng);
+    NoiseGenerator_set_pink_octaves(g, octaves);
+    NoiseGenerator_set_pink_counter(g, 0);
+    NoiseGenerator_set_pink_running_sum(g, sum);
+    NoiseGenerator_set_brown_prev(g, 0);
+    return g;
+}
+
+# filter_biquad_new.
+#must_use
+fn _ghurni_biquad_new_a(al, filter_type, sample_rate, frequency, q) {
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    e = validate_frequency(frequency, sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    if ((f64_le(q, 0) == 1) || (naad_is_finite(q) == 0)) { return NAAD_ERR_INVALID_PARAMETER; }
+    if ((filter_type < NAAD_FILTER_LOWPASS) || (filter_type > NAAD_FILTER_PEAK)) {
+        return NAAD_ERR_INVALID_PARAMETER;
+    }
+    var f = alloc_via(al, sizeof(BiquadFilter));
+    if (f == 0) { return NAAD_ERR_ALLOCATION; }
+    BiquadFilter_set_b0(f, F64_ONE);
+    BiquadFilter_set_b1(f, 0);
+    BiquadFilter_set_b2(f, 0);
+    BiquadFilter_set_a1(f, 0);
+    BiquadFilter_set_a2(f, 0);
+    BiquadFilter_set_z1(f, 0);
+    BiquadFilter_set_z2(f, 0);
+    BiquadFilter_set_filter_type(f, filter_type);
+    BiquadFilter_set_sample_rate(f, sample_rate);
+    BiquadFilter_set_frequency(f, frequency);
+    BiquadFilter_set_q(f, q);
+    BiquadFilter_set_gain_db(f, 0);
+    filter_biquad_compute_coefficients(f);
+    return f;
+}
+
+# osc_new, for the waveforms that own no noise generator. The noise ones are refused.
+#must_use
+fn _ghurni_osc_new_a(al, waveform, frequency, sample_rate) {
+    if ((waveform < WAVEFORM_SINE) || (waveform > WAVEFORM_PULSE)) { return NAAD_ERR_INVALID_PARAMETER; }
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    e = validate_frequency(frequency, sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    var o = alloc_via(al, sizeof(Oscillator));
+    if (o == 0) { return NAAD_ERR_ALLOCATION; }
+    Oscillator_set_waveform(o, waveform);
+    Oscillator_set_frequency(o, frequency);
+    Oscillator_set_phase(o, 0);
+    Oscillator_set_sample_rate(o, sample_rate);
+    Oscillator_set_pulse_width(o, F64_HALF);
+    Oscillator_set_noise_gen(o, 0);
+    Oscillator_set_triangle_sum(o, 0);
+    return o;
+}
+
+# modulation_lfo_new.
+#must_use
+fn _ghurni_lfo_new_a(al, shape, frequency, sample_rate) {
+    var e = validate_sample_rate(sample_rate);
+    if (naad_is_err(e) == 1) { return e; }
+    if ((f64_lt(frequency, 0) == 1) || (naad_is_finite(frequency) == 0)) { return NAAD_ERR_INVALID_PARAMETER; }
+    if ((shape < MODULATION_LFO_SINE) || (shape > MODULATION_LFO_SAMPLE_AND_HOLD)) {
+        return NAAD_ERR_INVALID_PARAMETER;
+    }
+    var rng = alloc_via(al, 8);
+    if (rng == 0) { return NAAD_ERR_ALLOCATION; }
+    store64(rng, MODULATION_SH_SEED);
+    var first = xorshift32_signed_f32(rng);
+    var l = alloc_via(al, sizeof(Lfo));
+    if (l == 0) { return NAAD_ERR_ALLOCATION; }
+    Lfo_set_shape(l, shape);
+    Lfo_set_frequency(l, frequency);
+    Lfo_set_sample_rate(l, sample_rate);
+    Lfo_set_phase(l, 0);
+    Lfo_set_mode(l, MODULATION_LFO_BIPOLAR);
+    Lfo_set_depth(l, F64_ONE);
+    Lfo_set_sh_value(l, first);
+    Lfo_set_rng(l, rng);
+    return l;
+}
+
+# delay_line_new.
+#must_use
+fn _ghurni_delay_line_new_a(al, max_delay_samples) {
+    var size = max_delay_samples;
+    if (size < 1) { size = 1; }
+    if (size > VEC_CAP_MAX) { return NAAD_ERR_BUFFER_OVERFLOW; }
+    var buffer = ghurni_zeros_a(al, size);
+    var dl = alloc_via(al, sizeof(DelayLine));
+    if ((buffer == 0) || (dl == 0)) { return NAAD_ERR_ALLOCATION; }
+    DelayLine_set_buffer(dl, buffer);
+    DelayLine_set_write_pos(dl, 0);
+    DelayLine_set_max_delay_samples(dl, size);
+    return dl;
 }
 
 # ================================================================
@@ -400,4 +589,19 @@ var GHURNI_REF_RPM_CHAIN        = 3000.0;
 fn ghurni_map_naad_error(naad_code) {
     ghurni_log_error("ghurni: naad backend synthesis init failed");
     return GH_ERR_SYNTHESIS_FAILED;
+}
+
+# refused() -- what a constructor returns when its Allocator has nothing left.
+#must_use
+fn _ghurni_refused() {
+    ghurni_log_error("ghurni: an allocation was refused");
+    return GH_ERR_SYNTHESIS_FAILED;
+}
+
+# or_stop(p) -- p, except that a code ends the process at the null page. For the forms
+# without `_a` whose callers never had a code to test for (ADR-011).
+#must_use
+fn _ghurni_or_stop(p) {
+    if (p < 0) { store64(0, 0); }
+    return p;
 }

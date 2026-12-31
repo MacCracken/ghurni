@@ -36,6 +36,8 @@
 #     (2.8.0, ADR-012), re-anchored whenever the step changes.
 #   smooth_load/smooth_coast(ptr GhSmoothedParam) -- load and the coast flank
 #     (0 under power, 1 on overrun), ramped per sample (2.8.0).
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # ================================================================
 #derive(accessors)
 struct GhDifferential {
@@ -56,6 +58,7 @@ struct GhDifferential {
     ring_anchor_step;
     smooth_load;
     smooth_coast;
+    allocator;
 }
 
 # new(ring_teeth, pinion_teeth, sample_rate) -> ptr or GH_ERR_*.
@@ -64,6 +67,13 @@ struct GhDifferential {
 # - sample_rate: audio sample rate in Hz.
 #must_use
 fn ghurni_differential_new(ring_teeth, pinion_teeth, sample_rate) {
+    return ghurni_differential_new_a(default_alloc(), ring_teeth, pinion_teeth, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_differential_new_a(al, ring_teeth, pinion_teeth, sample_rate) {
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
 
@@ -85,18 +95,27 @@ fn ghurni_differential_new(ring_teeth, pinion_teeth, sample_rate) {
     # hypoid mesh has strong harmonics of the tooth-mesh frequency, and a single
     # sine is the one thing meshing gears never sound like.
     # Built at a pitch whose 3rd partial fits under Nyquist (2.8.0); see dsp.cyr.
-    var whine_osc = ghurni_additive_new(3, sample_rate);
+    var whine_osc = ghurni_additive_new_a(al, 3, sample_rate);
     if (ghurni_is_err(whine_osc) == 1) { return ghurni_map_naad_error(whine_osc); }
     additive_set_partial(whine_osc, 0, F64_ONE, F64_ONE);
     additive_set_partial(whine_osc, 1, f64_from(2), 0.4);
     additive_set_partial(whine_osc, 2, f64_from(3), 0.2);
 
-    var noise = noise_new(NOISE_WHITE, ring * 41 + pinion);
+    var noise = _ghurni_noise_new_a(al, NOISE_WHITE, ring * 41 + pinion);
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
-    var resonance_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, housing_resonance, f64_from(6));
+    var resonance_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate, housing_resonance, f64_from(6));
     if (ghurni_is_err(resonance_filter) == 1) { return ghurni_map_naad_error(resonance_filter); }
 
-    var self = alloc(sizeof(GhDifferential));
+    var smooth_rpm = ghurni_smooth_new_a(al, 0, 0.05, sample_rate);
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var smooth_load = ghurni_smooth_new_a(al, 0, 0.02, sample_rate);
+    var smooth_coast = ghurni_smooth_new_a(al, 0, 0.02, sample_rate);
+    var self = alloc_via(al, sizeof(GhDifferential));
+    if (self == 0) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_rpm) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(dc_blocker) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_load) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_coast) == 1) { return _ghurni_refused(); }
     GhDifferential_set_ring_teeth(self, ring);
     GhDifferential_set_pinion_teeth(self, pinion);
     GhDifferential_set_sample_rate(self, sample_rate);
@@ -104,16 +123,17 @@ fn ghurni_differential_new(ring_teeth, pinion_teeth, sample_rate) {
     GhDifferential_set_load(self, 0);
     GhDifferential_set_coasting(self, 0);
     GhDifferential_set_sample_position(self, 0);
-    GhDifferential_set_smooth_rpm(self, ghurni_smooth_new(0, 0.05, sample_rate));
-    GhDifferential_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhDifferential_set_smooth_rpm(self, smooth_rpm);
+    GhDifferential_set_dc_blocker(self, dc_blocker);
     GhDifferential_set_whine_osc(self, whine_osc);
     GhDifferential_set_noise_gen(self, noise);
     GhDifferential_set_resonance_filter(self, resonance_filter);
     GhDifferential_set_ring_anchor(self, 0);
     GhDifferential_set_ring_anchor_pos(self, 0);
     GhDifferential_set_ring_anchor_step(self, 0);
-    GhDifferential_set_smooth_load(self, ghurni_smooth_new(0, 0.02, sample_rate));
-    GhDifferential_set_smooth_coast(self, ghurni_smooth_new(0, 0.02, sample_rate));
+    GhDifferential_set_smooth_load(self, smooth_load);
+    GhDifferential_set_smooth_coast(self, smooth_coast);
+    GhDifferential_set_allocator(self, al);
     return self;
 }
 
@@ -143,7 +163,8 @@ fn ghurni_differential_synthesize(self, rpm, duration) {
     var n = ghurni_sample_count(GhDifferential_sample_rate(self), duration);
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_differential_set_rpm(self, rpm);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhDifferential_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_differential_process_block(self, out);
     return out;
 }

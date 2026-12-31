@@ -36,6 +36,8 @@
 #   belt_anchor(f64 radians, in [0, TAU)) belt_anchor_pos(int sample)
 #   belt_anchor_omega(f64 radians/sample) -- the belt loop's ANCHORED rotation
 #     phase (2.8.0, ADR-012), re-anchored whenever the rotation rate changes.
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # ================================================================
 #derive(accessors)
 struct GhBeltDrive {
@@ -52,6 +54,7 @@ struct GhBeltDrive {
     belt_anchor;
     belt_anchor_pos;
     belt_anchor_omega;
+    allocator;
 }
 
 # new(pulley_diameter, tension, sample_rate) -> ptr or GH_ERR_*.
@@ -61,6 +64,13 @@ struct GhBeltDrive {
 # range is accepted and will simply sound unusual.
 #must_use
 fn ghurni_belt_drive_new(pulley_diameter, tension, sample_rate) {
+    return ghurni_belt_drive_new_a(default_alloc(), pulley_diameter, tension, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_belt_drive_new_a(al, pulley_diameter, tension, sample_rate) {
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
 
@@ -75,7 +85,7 @@ fn ghurni_belt_drive_new(pulley_diameter, tension, sample_rate) {
     var squeal_freq = f64_min(f64_add(f64_from(2000), f64_mul(f64_sub(F64_ONE, tens), f64_from(3000))), nyq);
 
     # naad backend: squeal oscillator + pink noise + band-pass flap filter.
-    var squeal_osc = osc_new(WAVEFORM_SINE, squeal_freq, sample_rate);
+    var squeal_osc = _ghurni_osc_new_a(al, WAVEFORM_SINE, squeal_freq, sample_rate);
     if (ghurni_is_err(squeal_osc) == 1) { return ghurni_map_naad_error(squeal_osc); }
     # Seed: the oracle uses `pulley_diameter.to_bits() + tension.to_bits()`
     # (rust-old/src/belt_drive.rs:72). The port derives a behavioural integer seed
@@ -86,27 +96,33 @@ fn ghurni_belt_drive_new(pulley_diameter, tension, sample_rate) {
     # Two belts layered at different tensions (the documented slack-vs-tight use)
     # then summed perfectly correlated flap noise. x1000 keeps tension
     # distinguishable to three decimals, matching forced_induction.cyr.
-    var noise = noise_new(NOISE_PINK, f64_to(diameter) + f64_to(f64_mul(tens, f64_from(1000))));
+    var noise = _ghurni_noise_new_a(al, NOISE_PINK, f64_to(diameter) + f64_to(f64_mul(tens, f64_from(1000))));
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
     # Held under Nyquist (2.8.0): at 500 Hz fixed, the constructor failed at 1 kHz.
-    var flap_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate,
+    var flap_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate,
       ghurni_below_nyquist(f64_from(500), sample_rate), f64_from(2));
     if (ghurni_is_err(flap_filter) == 1) { return ghurni_map_naad_error(flap_filter); }
 
-    var self = alloc(sizeof(GhBeltDrive));
+    var smooth_rpm = ghurni_smooth_new_a(al, 0, 0.03, sample_rate);
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var self = alloc_via(al, sizeof(GhBeltDrive));
+    if (self == 0) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_rpm) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(dc_blocker) == 1) { return _ghurni_refused(); }
     GhBeltDrive_set_pulley_diameter(self, diameter);
     GhBeltDrive_set_tension(self, tens);
     GhBeltDrive_set_sample_rate(self, sample_rate);
     GhBeltDrive_set_rpm(self, 0);
     GhBeltDrive_set_sample_position(self, 0);
-    GhBeltDrive_set_smooth_rpm(self, ghurni_smooth_new(0, 0.03, sample_rate));
-    GhBeltDrive_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhBeltDrive_set_smooth_rpm(self, smooth_rpm);
+    GhBeltDrive_set_dc_blocker(self, dc_blocker);
     GhBeltDrive_set_squeal_osc(self, squeal_osc);
     GhBeltDrive_set_noise_gen(self, noise);
     GhBeltDrive_set_flap_filter(self, flap_filter);
     GhBeltDrive_set_belt_anchor(self, 0);
     GhBeltDrive_set_belt_anchor_pos(self, 0);
     GhBeltDrive_set_belt_anchor_omega(self, 0);
+    GhBeltDrive_set_allocator(self, al);
     return self;
 }
 
@@ -140,7 +156,8 @@ fn ghurni_belt_drive_synthesize(self, rpm, duration) {
     var n = ghurni_sample_count(GhBeltDrive_sample_rate(self), duration);
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_belt_drive_set_rpm(self, rpm);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhBeltDrive_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_belt_drive_process_block(self, out);
     return out;
 }

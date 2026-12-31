@@ -65,6 +65,8 @@ fn ghurni_gearmaterial_from_name(s) {
 #   mesh_anchor(f64 cycles, in [0, 1)) mesh_anchor_pos(int sample)
 #   mesh_anchor_freq(f64 Hz) -- the ring envelope's ANCHORED mesh phase (2.8.0,
 #     ADR-012), re-anchored whenever the mesh frequency changes.
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # ================================================================
 #derive(accessors)
 struct GhGear {
@@ -84,11 +86,19 @@ struct GhGear {
     mesh_anchor;
     mesh_anchor_pos;
     mesh_anchor_freq;
+    allocator;
 }
 
 # new(teeth, material, sample_rate) -> ptr or GH_ERR_*.
 #must_use
 fn ghurni_gear_new(teeth, material, sample_rate) {
+    return ghurni_gear_new_a(default_alloc(), teeth, material, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_gear_new_a(al, teeth, material, sample_rate) {
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
     if ((material < GH_GEAR_STEEL) || (material > GH_GEAR_NYLON)) {
@@ -122,18 +132,20 @@ fn ghurni_gear_new(teeth, material, sample_rate) {
     # (0.9) is bright and buzzy, nylon (0.2) stays close to the old pure sine.
     # Built at a pitch whose 3rd partial fits under Nyquist (2.8.0). At 100 Hz, as
     # until now, every rate below 612 Hz lost the 3rd partial for good.
-    var mesh_osc = ghurni_additive_new(3, sample_rate);
+    var mesh_osc = ghurni_additive_new_a(al, 3, sample_rate);
     if (ghurni_is_err(mesh_osc) == 1) { return ghurni_map_naad_error(mesh_osc); }
     additive_set_partial(mesh_osc, 0, F64_ONE, F64_ONE);
     additive_set_partial(mesh_osc, 1, f64_from(2), f64_mul(0.5, brightness));
     additive_set_partial(mesh_osc, 2, f64_from(3), f64_mul(0.25, brightness));
 
-    var noise = noise_new(NOISE_WHITE, t * 7 + material);
+    var noise = _ghurni_noise_new_a(al, NOISE_WHITE, t * 7 + material);
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
-    var resonance_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, f64_min(resonance, nyq), 4.0);
+    var resonance_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate, f64_min(resonance, nyq), 4.0);
     if (ghurni_is_err(resonance_filter) == 1) { return ghurni_map_naad_error(resonance_filter); }
 
-    var self = alloc(sizeof(GhGear));
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var self = alloc_via(al, sizeof(GhGear));
+    if ((self == 0) || (ghurni_is_err(dc_blocker) == 1)) { return _ghurni_refused(); }
     GhGear_set_teeth(self, t);
     GhGear_set_material(self, material);
     GhGear_set_resonance(self, resonance);
@@ -143,13 +155,14 @@ fn ghurni_gear_new(teeth, material, sample_rate) {
     GhGear_set_rpm(self, f64_from(1000));
     GhGear_set_load(self, 0);
     GhGear_set_sample_position(self, 0);
-    GhGear_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhGear_set_dc_blocker(self, dc_blocker);
     GhGear_set_mesh_osc(self, mesh_osc);
     GhGear_set_noise_gen(self, noise);
     GhGear_set_resonance_filter(self, resonance_filter);
     GhGear_set_mesh_anchor(self, 0);
     GhGear_set_mesh_anchor_pos(self, 0);
     GhGear_set_mesh_anchor_freq(self, 0);
+    GhGear_set_allocator(self, al);
     return self;
 }
 
@@ -173,7 +186,8 @@ fn ghurni_gear_synthesize(self, rpm, duration) {
     var n = ghurni_sample_count(GhGear_sample_rate(self), duration);
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_gear_set_rpm(self, rpm);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhGear_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_gear_process_block(self, out);
     return out;
 }

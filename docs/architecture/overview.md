@@ -134,8 +134,9 @@ does**. Each one changed rendered audio deliberately and moved golden checksums.
 | [010](adr-010-radiation-paths.md) | the exhaust becomes a quarter-wave duct that carries the pulse train |
 | [012](adr-012-phase-continuity.md) | phase is integrated from the speed in force, not derived from position; ticks have a duration; ramps |
 
-[ADR-011](adr-011-allocation-failure.md) changed no audio: it records that a refused
-allocation is fail-stop, on measurement.
+Two changed no audio. [ADR-011](adr-011-allocation-failure.md) records that a refused
+allocation is fail-stop, on measurement. [ADR-013](adr-013-an-allocator-in-the-constructors.md)
+gives every constructor a form that takes an `Allocator`, and makes a refusal an error there.
 
 Two of those correct earlier claims made by this project, which is worth knowing
 before citing them: ADR-010 records that **ADR-009's acceptance criterion is

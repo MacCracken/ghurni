@@ -171,6 +171,8 @@ fn ghurni_enginetype_from_name(s) {
 #     position x current speed.
 #   starter_synth(ptr naad AdditiveSynth) -- the STARTUP starter whir (2.8.0).
 #     It shared whine_synth until now, which drove a hybrid's whine at two pitches.
+#   allocator(ptr Allocator) -- where all of the synth came from, and where the output
+#     of its one-shots comes from (2.8.2, ADR-013).
 # misfire_flags per cylinder (2.8.0): 0 none; 1 armed while this cylinder's window
 #   was open; 3 armed and seen outside its window; 2 skipping the firing in
 #   progress; 4 skipping, and armed again for the next.
@@ -209,12 +211,22 @@ struct GhEngine {
     crank_anchor_pos;
     crank_anchor_rps;
     starter_synth;
+    allocator;
 }
 
 # Even firing offsets (deg) for `cyl` cylinders. 4-stroke = 720deg cycle,
 # 2-stroke = 360deg. offsets[i] = i * (cycle/cyl).
 #must_use
 fn ghurni_engine_compute_even_firing(engine_type, cylinders) {
+    var v = ghurni_engine_compute_even_firing_a(default_alloc(), engine_type, cylinders);
+    if (v == 0) { store64(v, 0); }
+    return v;
+}
+
+# compute_even_firing_a(al, ...) -- the same vec out of the Allocator `al`, or 0 when it has
+# nothing left.
+#must_use
+fn ghurni_engine_compute_even_firing_a(al, engine_type, cylinders) {
     # Clamped as ghurni_engine_new does. This was private in Rust, with a clamped
     # caller; public here, an unclamped count ran the vec out and ended the process.
     var cyl = cylinders;
@@ -223,10 +235,11 @@ fn ghurni_engine_compute_even_firing(engine_type, cylinders) {
     var cycle = f64_from(720);
     if (engine_type == GH_ENGINE_TWO_STROKE) { cycle = f64_from(360); }
     var spacing = f64_div(cycle, f64_from(cyl));
-    var v = vec_new();
+    var v = ghurni_zeros_a(al, cyl);
+    if (v == 0) { return 0; }
     var i = 0;
     while (i < cyl) {
-        vec_push(v, f64_mul(f64_from(i), spacing));
+        vec_set(v, i, f64_mul(f64_from(i), spacing));
         i = i + 1;
     }
     return v;
@@ -235,6 +248,13 @@ fn ghurni_engine_compute_even_firing(engine_type, cylinders) {
 # new(engine_type, cylinders, sample_rate) -> ptr or GH_ERR_*.
 #must_use
 fn ghurni_engine_new(engine_type, cylinders, sample_rate) {
+    return ghurni_engine_new_a(default_alloc(), engine_type, cylinders, sample_rate);
+}
+
+# new_a(al, ...) -- new, with all its memory from the Allocator `al`, and later the output
+# of each one-shot. GH_ERR_SYNTHESIS_FAILED when `al` has nothing left (ADR-013).
+#must_use
+fn ghurni_engine_new_a(al, engine_type, cylinders, sample_rate) {
     var vsr = ghurni_validate_sample_rate(sample_rate);
     if (ghurni_is_err(vsr) == 1) { return vsr; }
     if ((engine_type < GH_ENGINE_GASOLINE) || (engine_type > GH_ENGINE_HYBRID)) {
@@ -262,11 +282,11 @@ fn ghurni_engine_new(engine_type, cylinders, sample_rate) {
     # naad backend: white noise + exhaust/intake band-pass filters. Both centres
     # are held under Nyquist (2.8.0): a 16-cylinder two-stroke's 680 Hz exhaust
     # failed the constructor at any rate up to 1.36 kHz.
-    var noise = noise_new(NOISE_WHITE, engine_type * 1000 + cyl);
+    var noise = _ghurni_noise_new_a(al, NOISE_WHITE, engine_type * 1000 + cyl);
     if (ghurni_is_err(noise) == 1) { return ghurni_map_naad_error(noise); }
-    var exhaust_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, f64_min(exhaust, nyq), 1.5);
+    var exhaust_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate, f64_min(exhaust, nyq), 1.5);
     if (ghurni_is_err(exhaust_filter) == 1) { return ghurni_map_naad_error(exhaust_filter); }
-    var intake_filter = filter_biquad_new(NAAD_FILTER_BANDPASS, sample_rate, f64_min(intake, nyq), 2.0);
+    var intake_filter = _ghurni_biquad_new_a(al, NAAD_FILTER_BANDPASS, sample_rate, f64_min(intake, nyq), 2.0);
     if (ghurni_is_err(intake_filter) == 1) { return ghurni_map_naad_error(intake_filter); }
 
     # HYBRID is an ELECTRIC drive (ADR-006). Until 2.2.0 it ran the full
@@ -275,7 +295,7 @@ fn ghurni_engine_new(engine_type, cylinders, sample_rate) {
     # It now gets a 2-partial EM whine instead of combustion impulses.
     # Built for every type, so an engine_type changed through its public accessor
     # still finds a synth; it stays silent unless the engine is a hybrid.
-    var whine = ghurni_additive_new(2, sample_rate);
+    var whine = ghurni_additive_new_a(al, 2, sample_rate);
     if (ghurni_is_err(whine) == 1) { return ghurni_map_naad_error(whine); }
     additive_set_partial(whine, 0, F64_ONE, F64_ONE);
     additive_set_partial(whine, 1, f64_from(2), 0.35);
@@ -283,16 +303,26 @@ fn ghurni_engine_new(engine_type, cylinders, sample_rate) {
     # whine_synth, so a hybrid's STARTUP retuned the one synth twice per sample and
     # advanced it at the sum of both pitches. Built exactly as whine_synth is, so a
     # non-hybrid STARTUP, which never touched whine_synth otherwise, keeps its bits.
-    var starter = ghurni_additive_new(2, sample_rate);
+    var starter = ghurni_additive_new_a(al, 2, sample_rate);
     if (ghurni_is_err(starter) == 1) { return ghurni_map_naad_error(starter); }
     additive_set_partial(starter, 0, F64_ONE, F64_ONE);
     additive_set_partial(starter, 1, f64_from(2), 0.35);
 
-    # delay_line_new can return a negative code since naad 2.3.2.
-    var duct_line = delay_line_new(GHURNI_DUCT_MAX_DELAY);
+    var duct_line = _ghurni_delay_line_new_a(al, GHURNI_DUCT_MAX_DELAY);
     if (ghurni_is_err(duct_line) == 1) { return ghurni_map_naad_error(duct_line); }
 
-    var self = alloc(sizeof(GhEngine));
+    var firing = ghurni_engine_compute_even_firing_a(al, engine_type, cyl);
+    var misfire = ghurni_zeros_a(al, cyl);
+    var knock = ghurni_zeros_a(al, cyl);
+    if ((firing == 0) || (misfire == 0) || (knock == 0)) { return _ghurni_refused(); }
+    var smooth_rpm = ghurni_smooth_new_a(al, f64_from(800), 0.05, sample_rate);
+    var smooth_load = ghurni_smooth_new_a(al, 0, 0.02, sample_rate);
+    var dc_blocker = ghurni_dcblocker_new_a(al, sample_rate);
+    var self = alloc_via(al, sizeof(GhEngine));
+    if (self == 0) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_rpm) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(smooth_load) == 1) { return _ghurni_refused(); }
+    if (ghurni_is_err(dc_blocker) == 1) { return _ghurni_refused(); }
     GhEngine_set_engine_type(self, engine_type);
     GhEngine_set_cylinders(self, cyl);
     GhEngine_set_exhaust_resonance(self, exhaust);
@@ -302,12 +332,7 @@ fn ghurni_engine_new(engine_type, cylinders, sample_rate) {
     GhEngine_set_load(self, 0);
     GhEngine_set_prev_load(self, 0);
     GhEngine_set_sample_position(self, 0);
-    GhEngine_set_firing_offsets(self, ghurni_engine_compute_even_firing(engine_type, cyl));
-
-    var misfire = vec_new();
-    var knock = vec_new();
-    var i = 0;
-    while (i < cyl) { vec_push(misfire, 0); vec_push(knock, 0); i = i + 1; }
+    GhEngine_set_firing_offsets(self, firing);
     GhEngine_set_misfire_flags(self, misfire);
     GhEngine_set_knock_remaining(self, knock);
 
@@ -317,9 +342,9 @@ fn ghurni_engine_new(engine_type, cylinders, sample_rate) {
     GhEngine_set_rev_limit_remaining(self, 0);
     GhEngine_set_startup_remaining(self, 0);
     GhEngine_set_shutdown_remaining(self, 0);
-    GhEngine_set_smooth_rpm(self, ghurni_smooth_new(f64_from(800), 0.05, sample_rate));
-    GhEngine_set_smooth_load(self, ghurni_smooth_new(0, 0.02, sample_rate));
-    GhEngine_set_dc_blocker(self, ghurni_dcblocker_new(sample_rate));
+    GhEngine_set_smooth_rpm(self, smooth_rpm);
+    GhEngine_set_smooth_load(self, smooth_load);
+    GhEngine_set_dc_blocker(self, dc_blocker);
     GhEngine_set_noise_gen(self, noise);
     GhEngine_set_exhaust_filter(self, exhaust_filter);
     GhEngine_set_intake_filter(self, intake_filter);
@@ -334,6 +359,7 @@ fn ghurni_engine_new(engine_type, cylinders, sample_rate) {
     GhEngine_set_crank_anchor_pos(self, 0);
     GhEngine_set_crank_anchor_rps(self, 0);
     GhEngine_set_starter_synth(self, starter);
+    GhEngine_set_allocator(self, al);
     return self;
 }
 
@@ -467,7 +493,8 @@ fn ghurni_engine_synthesize(self, rpm, load, duration) {
     if (ghurni_is_err(n) == 1) { return n; }
     ghurni_engine_set_rpm(self, rpm);
     ghurni_engine_set_load(self, load);
-    var out = ghurni_zeros(n);
+    var out = ghurni_zeros_a(GhEngine_allocator(self), n);
+    if (out == 0) { return _ghurni_refused(); }
     ghurni_engine_process_block(self, out);
     return out;
 }

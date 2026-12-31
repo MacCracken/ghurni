@@ -53,7 +53,15 @@ struct GhEvent {
 # General constructor.
 #must_use
 fn ghurni_event_new(kind, arg0, arg1) {
-    var e = alloc(sizeof(GhEvent));
+    return _ghurni_or_stop(ghurni_event_new_a(default_alloc(), kind, arg0, arg1));
+}
+
+# new_a(al, ...) -- the same event out of the Allocator `al`. GH_ERR_SYNTHESIS_FAILED when it
+# has nothing left.
+#must_use
+fn ghurni_event_new_a(al, kind, arg0, arg1) {
+    var e = alloc_via(al, sizeof(GhEvent));
+    if (e == 0) { return _ghurni_refused(); }
     GhEvent_set_kind(e, kind);
     GhEvent_set_arg0(e, arg0);
     GhEvent_set_arg1(e, arg1);
